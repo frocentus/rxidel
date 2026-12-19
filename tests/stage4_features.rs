@@ -1,0 +1,440 @@
+use std::fs;
+use std::io::{Read, Write};
+use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::path::PathBuf;
+use std::process::{Command, Output, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Arc;
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+static NEXT_TMP: AtomicU64 = AtomicU64::new(0);
+
+fn bin() -> &'static str {
+    env!("CARGO_BIN_EXE_rxidel")
+}
+
+fn run_with_stdin(args: &[&str], stdin_data: Option<&str>) -> Output {
+    let mut cmd = Command::new(bin());
+    cmd.args(args);
+    cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+    cmd.env_remove("XIDEL_OPTIONS");
+    cmd.env("NO_PROXY", "127.0.0.1,localhost");
+    cmd.env("no_proxy", "127.0.0.1,localhost");
+    if stdin_data.is_some() {
+        cmd.stdin(Stdio::piped());
+    } else {
+        cmd.stdin(Stdio::null());
+    }
+    let mut child = cmd.spawn().expect("spawn rxidel");
+    if let Some(data) = stdin_data {
+        child
+            .stdin
+            .take()
+            .expect("stdin pipe")
+            .write_all(data.as_bytes())
+            .expect("write stdin");
+    }
+    child.wait_with_output().expect("wait for rxidel")
+}
+
+fn run(args: &[&str]) -> Output {
+    run_with_stdin(args, None)
+}
+
+fn stdout(out: &Output) -> String {
+    String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n")
+}
+
+fn stderr(out: &Output) -> String {
+    String::from_utf8_lossy(&out.stderr).replace("\r\n", "\n")
+}
+
+fn assert_stdout(out: &Output, expected: &str) {
+    assert!(
+        out.status.success(),
+        "command failed: {}\nstdout: {}\nstderr: {}",
+        out.status,
+        stdout(out),
+        stderr(out)
+    );
+    assert_eq!(stdout(out), expected, "stderr: {}", stderr(out));
+}
+
+fn assert_stdout_bytes(out: &Output, expected: &[u8]) {
+    assert!(
+        out.status.success(),
+        "command failed: {}\nstdout: {:?}\nstderr: {}",
+        out.status,
+        out.stdout,
+        stderr(out)
+    );
+    assert_eq!(out.stdout, expected, "stderr: {}", stderr(out));
+}
+
+fn assert_failure(out: &Output) {
+    assert!(
+        !out.status.success(),
+        "command unexpectedly succeeded: stdout={} stderr={}",
+        stdout(out),
+        stderr(out)
+    );
+}
+
+fn tmp_dir(tag: &str) -> PathBuf {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_nanos())
+        .unwrap_or(0);
+    let n = NEXT_TMP.fetch_add(1, Ordering::Relaxed);
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!(
+        "rxidel-stage4-test-{}-{}-{}",
+        tag, nanos, n
+    ));
+    fs::create_dir_all(&dir).expect("create temp dir");
+    dir
+}
+
+fn query_path(path: &std::path::Path) -> String {
+    path.to_string_lossy().replace('\\', "/").replace('\'', "''")
+}
+
+fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    haystack
+        .windows(needle.len())
+        .position(|window| window == needle)
+}
+
+fn xml_escape(value: &str) -> String {
+    value
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+struct EchoServer {
+    addr: SocketAddr,
+    stop: Arc<AtomicBool>,
+    join: Option<JoinHandle<()>>,
+}
+
+impl EchoServer {
+    fn start() -> EchoServer {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind echo server");
+        listener.set_nonblocking(true).expect("set nonblocking");
+        let addr = listener.local_addr().expect("local echo addr");
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_for_thread = stop.clone();
+        let join = thread::spawn(move || {
+            while !stop_for_thread.load(Ordering::Relaxed) {
+                match listener.accept() {
+                    Ok((stream, _)) => {
+                        let _ = handle_echo(stream);
+                        break;
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(2));
+                    }
+                    Err(_) => thread::sleep(Duration::from_millis(5)),
+                }
+            }
+        });
+        EchoServer {
+            addr,
+            stop,
+            join: Some(join),
+        }
+    }
+
+    fn url(&self) -> String {
+        format!("http://{}/echo", self.addr)
+    }
+}
+
+impl Drop for EchoServer {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(join) = self.join.take() {
+            let _ = join.join();
+        }
+    }
+}
+
+fn handle_echo(mut stream: TcpStream) -> std::io::Result<()> {
+    stream.set_nonblocking(false)?;
+    stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+    stream.set_write_timeout(Some(Duration::from_secs(5)))?;
+    let mut buffer = Vec::new();
+    let header_end = loop {
+        if let Some(pos) = find_subslice(&buffer, b"\r\n\r\n") {
+            break pos;
+        }
+        let mut chunk = [0u8; 2048];
+        let read = stream.read(&mut chunk)?;
+        if read == 0 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::UnexpectedEof,
+                "request ended before headers",
+            ));
+        }
+        buffer.extend_from_slice(&chunk[..read]);
+    };
+    let head = String::from_utf8_lossy(&buffer[..header_end]).to_string();
+    let mut lines = head.split("\r\n");
+    let mut request = lines.next().unwrap_or("").split_whitespace();
+    let method = request.next().unwrap_or("").to_string();
+    let mut headers = Vec::new();
+    for line in lines {
+        if let Some((name, value)) = line.split_once(':') {
+            headers.push((name.trim().to_ascii_lowercase(), value.trim().to_string()));
+        }
+    }
+    let content_length = headers
+        .iter()
+        .find(|(name, _)| name == "content-length")
+        .and_then(|(_, value)| value.parse::<usize>().ok())
+        .unwrap_or(0);
+    let mut body = buffer[header_end + 4..].to_vec();
+    while body.len() < content_length {
+        let mut chunk = [0u8; 4096];
+        let read = stream.read(&mut chunk)?;
+        if read == 0 {
+            break;
+        }
+        body.extend_from_slice(&chunk[..read]);
+    }
+    body.truncate(content_length);
+    let header = |name: &str| {
+        headers
+            .iter()
+            .find(|(key, _)| key == name)
+            .map(|(_, value)| value.as_str())
+            .unwrap_or("")
+    };
+    let response_body = format!(
+        "<echo><method>{}</method><body>{}</body><xtest>{}</xtest><xcli>{}</xcli></echo>",
+        xml_escape(&method),
+        xml_escape(&String::from_utf8_lossy(&body)),
+        xml_escape(header("x-test")),
+        xml_escape(header("x-cli"))
+    );
+    let response = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: text/xml; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+        response_body.len(),
+        response_body
+    );
+    stream.write_all(response.as_bytes())?;
+    stream.flush()
+}
+
+#[test]
+fn pattern_class_tokens_and_attribute_context() {
+    assert_stdout(
+        &run_with_stdin(
+            &["-e", r#"<div class="beta">{.}</div>"#],
+            Some(r#"<div class="alpha beta">x</div>"#),
+        ),
+        "x\n",
+    );
+    assert_failure(&run_with_stdin(
+        &["-e", r#"<div class="gamma">{.}</div>"#],
+        Some(r#"<div class="alpha beta">x</div>"#),
+    ));
+
+    for pattern in [
+        r#"<a href="{dest:=@href}"></a>"#,
+        r#"<a href="{dest:=.}"></a>"#,
+        r#"<a href="{$dest}"></a>"#,
+    ] {
+        assert_stdout(
+            &run_with_stdin(&["-e", pattern], Some(r#"<a href="/x">link</a>"#)),
+            "dest := /x\n",
+        );
+    }
+    // An empty attribute must still use the attribute context, not fall back
+    // to the element's text content.
+    assert_stdout(
+        &run_with_stdin(&["-e", r#"<a href="{$dest}"></a>"#], Some(r#"<a href="">link</a>"#)),
+        "dest := \n",
+    );
+
+    let mismatch = run_with_stdin(
+        &["-e", "<x><b>{.}</b></x>"],
+        Some("<x><a>1</a></x>"),
+    );
+    assert_failure(&mismatch);
+    assert!(
+        stderr(&mismatch).contains("pattern matching failed"),
+        "stderr: {}",
+        stderr(&mismatch)
+    );
+}
+
+#[test]
+fn pattern_short_read_match_text_and_element_commands() {
+    assert_stdout(
+        &run_with_stdin(
+            &["-e", "<a><t:s>x:=text()</t:s></a>"],
+            Some("<root><a>hallo</a></root>"),
+        ),
+        "x := hallo\n",
+    );
+    assert_stdout(
+        &run_with_stdin(
+            &[
+                "-e",
+                r#"<a><t:match-text starts-with="abc"/><t:s>x:=text()</t:s></a>"#,
+            ],
+            Some("<root><a>ab</a><a>abcd</a></root>"),
+        ),
+        "x := abcd\n",
+    );
+    assert_stdout(
+        &run_with_stdin(
+            &["-e", r#"<t:element t:condition="@id='b'"><t:s>x:=name()</t:s></t:element>"#],
+            Some(r#"<root><a id="a"/><b id="b"/></root>"#),
+        ),
+        "x := b\n",
+    );
+}
+
+#[test]
+fn multipage_variables_loops_include_and_json_page() {
+    let dir = tmp_dir("multipage");
+    let included = dir.join("included.xml");
+    fs::write(
+        &included,
+        r#"<fragment><variable name="inc" value="7"/><s>log:=concat($log,":",string($inc))</s></fragment>"#,
+    )
+    .expect("write included template");
+    let include_path = query_path(&included);
+    let template = format!(
+        r#"<action><variable name="i" value="0"/><variable name="log" value=""/><loop test="$i &lt; 3"><s>i:=$i+1</s><s>log:=concat($log,string($i))</s></loop><include href="{}"/></action>"#,
+        include_path
+    );
+    assert_stdout(
+        &run(&[
+            "--extract-kind=multipage",
+            "--extract",
+            &template,
+            "--xpath",
+            "$log",
+        ]),
+        "123:7\n",
+    );
+
+    let json_file = dir.join("data.json");
+    fs::write(&json_file, r#"{"name":"rxidel"}"#).expect("write JSON page");
+    let json_template = format!(
+        r#"<action><json url="{}"/><s>got:=string($json.name)</s></action>"#,
+        query_path(&json_file)
+    );
+    assert_stdout(
+        &run(&[
+            "--extract-kind=multipage",
+            "--extract",
+            &json_template,
+            "--xpath",
+            "$got",
+        ]),
+        "rxidel\n",
+    );
+}
+
+#[test]
+fn multipage_page_headers_post_values_and_cli_http_inheritance() {
+    let server = EchoServer::start();
+    let template = format!(
+        r#"<action><page url="{}"><header name="X-Test">hello</header><post name="a" value="1"/><post name="b">2</post></page><s>got:=concat(string(//method),"|",string(//body),"|",string(//xtest),"|",string(//xcli))</s></action>"#,
+        server.url()
+    );
+    assert_stdout(
+        &run(&[
+            "--header",
+            "X-Cli: yes",
+            "--extract-kind=multipage",
+            "--extract",
+            &template,
+            "--xpath",
+            "$got",
+        ]),
+        "POST|a=1&b=2|hello|yes\n",
+    );
+}
+
+#[test]
+fn file_module_raw_bytes_append_offsets_and_paths() {
+    let dir = tmp_dir("files");
+    let latin1 = dir.join("latin1");
+    fs::write(&latin1, [b'a', 0xE4, 0xF6, 0xFC]).expect("write Latin-1 file");
+    let query = format!("file:read-text('{}')", query_path(&latin1));
+    assert_stdout_bytes(
+        &run(&["--xquery", &query]),
+        &[b'a', 0xE4, 0xF6, 0xFC, b'\n'],
+    );
+
+    let lines = dir.join("lines");
+    fs::write(&lines, b"a\nb\n\xc3\xa4\nc\nd\n\xe4\n").expect("write mixed line file");
+    let query = format!(
+        "file:read-text-lines('{}'), count(file:read-text-lines('{}'))",
+        query_path(&lines),
+        query_path(&lines)
+    );
+    assert_stdout_bytes(
+        &run(&["--xquery", &query]),
+        b"a\nb\n\xc3\xa4\nc\nd\n\xe4\n6\n",
+    );
+
+    let append = dir.join("append");
+    fs::write(&append, b"").expect("write empty append file");
+    let query = format!(
+        "(file:append('{}', (1,2,3)), file:append('{}', (4,5,6)), file:read-text('{}'))",
+        query_path(&append),
+        query_path(&append),
+        query_path(&append)
+    );
+    assert_stdout_bytes(&run(&["--xquery", &query]), b"1 2 34 5 6\n");
+    assert_eq!(fs::read(&append).expect("read append file"), b"1 2 34 5 6");
+
+    let binary = dir.join("binary");
+    fs::write(&binary, b"abcdef").expect("write binary file");
+    let query = format!(
+        "file:write-binary('{}', xs:base64Binary('WA=='), 2), file:read-text('{}')",
+        query_path(&binary),
+        query_path(&binary)
+    );
+    assert_stdout_bytes(&run(&["--xquery", &query]), b"abXdef\n");
+    assert_eq!(fs::read(&binary).expect("read binary file"), b"abXdef");
+
+    let modified = dir.join("modified");
+    fs::write(&modified, b"x").expect("write modified file");
+    let query = format!(
+        "let $delta := current-dateTime() - file:last-modified('{}') return $delta < xs:dayTimeDuration('PT5M')",
+        query_path(&modified)
+    );
+    assert_stdout(&run(&["--xquery", &query]), "true\n");
+
+    let dir_query = format!("string(file:path-to-native('{}'))", query_path(&dir));
+    let native = run(&["--xquery", &dir_query]);
+    assert!(native.status.success(), "stderr: {}", stderr(&native));
+    let native_text = stdout(&native);
+    let native_path = native_text.trim_end_matches('\n');
+    assert!(
+        native_path.ends_with(std::path::MAIN_SEPARATOR),
+        "path-to-native should add a trailing separator for a directory: {:?}",
+        native_text
+    );
+    assert!(
+        !native_path.contains("\\\\?\\"),
+        "path-to-native leaked a Windows extended-length prefix: {:?}",
+        native_text
+    );
+
+    let forward = dir.to_string_lossy().replace('\\', "/");
+    let uri_query = format!("string(file:path-to-uri('{}'))", query_path(&dir));
+    assert_stdout(
+        &run(&["--xquery", &uri_query]),
+        &format!("file://{}\n", forward),
+    );
+}

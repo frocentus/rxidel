@@ -1,0 +1,4 @@
+target/
+*.log
+.xidel-upstream/
+__pycache__/
