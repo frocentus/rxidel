@@ -642,11 +642,19 @@ impl Runtime {
                 let a = l.first().unwrap();
                 let b = r.first().unwrap();
                 if op == Sub {
-                    if let (Some(left), Some(right)) = (datetime_seconds(a), datetime_seconds(b)) {
-                        return Ok(vec![Item::Float(left - right)]);
+                    if let (Some(left), Some(right)) = (temporal_seconds(a), temporal_seconds(b)) {
+                        return Ok(vec![Item::Typed(
+                            Box::new(Item::Float(left - right)),
+                            "xs:dayTimeDuration".into(),
+                        )]);
                     }
                 }
                 if op == Add {
+                    if let Some(added) = add_temporal_day_time_duration(a, b)
+                        .or_else(|| add_temporal_day_time_duration(b, a))
+                    {
+                        return Ok(vec![added]);
+                    }
                     if let Some(added) = add_date_year_month_duration(a, b)
                         .or_else(|| add_date_year_month_duration(b, a))
                     {
@@ -920,8 +928,17 @@ impl Runtime {
                                 let mut starts = Vec::new();
                                 for index in 0..seq.len() {
                                     let mut frame = HashMap::new();
+                                    if let Some(item_var) = &window.start_item {
+                                        frame.insert(item_var.clone(), vec![seq[index].clone()]);
+                                    }
                                     if let Some(at) = &window.start_at {
                                         frame.insert(at.clone(), vec![Item::Int(index as i64 + 1)]);
+                                    }
+                                    if let Some(previous) = &window.start_previous {
+                                        frame.insert(previous.clone(), if index > 0 { vec![seq[index - 1].clone()] } else { Vec::new() });
+                                    }
+                                    if let Some(next_var) = &window.start_next {
+                                        frame.insert(next_var.clone(), seq.get(index + 1).cloned().into_iter().collect());
                                     }
                                     let mut trial_vars = tuple.vars.clone();
                                     trial_vars.push(frame);
@@ -942,16 +959,38 @@ impl Runtime {
                                         continue;
                                     }
                                     let start = index;
-                                    let mut last = seq.len().saturating_sub(1);
+                                    let mut last = if window.end_when.is_some() {
+                                        seq.len().saturating_sub(1)
+                                    } else {
+                                        start
+                                    };
                                     if let Some(end_when) = &window.end_when {
                                         for end in start..seq.len() {
                                             let mut frame = HashMap::new();
                                             frame.insert(binding.name.clone(), seq[start..=end].to_vec());
+                                            if let Some(item_var) = &window.start_item {
+                                                frame.insert(item_var.clone(), vec![seq[start].clone()]);
+                                            }
                                             if let Some(at) = &window.start_at {
                                                 frame.insert(at.clone(), vec![Item::Int(start as i64 + 1)]);
                                             }
+                                            if let Some(previous) = &window.start_previous {
+                                                frame.insert(previous.clone(), if start > 0 { vec![seq[start - 1].clone()] } else { Vec::new() });
+                                            }
+                                            if let Some(next_var) = &window.start_next {
+                                                frame.insert(next_var.clone(), seq.get(start + 1).cloned().into_iter().collect());
+                                            }
+                                            if let Some(item_var) = &window.end_item {
+                                                frame.insert(item_var.clone(), vec![seq[end].clone()]);
+                                            }
                                             if let Some(at) = &window.end_at {
                                                 frame.insert(at.clone(), vec![Item::Int(end as i64 + 1)]);
+                                            }
+                                            if let Some(previous) = &window.end_previous {
+                                                frame.insert(previous.clone(), if end > 0 { vec![seq[end - 1].clone()] } else { Vec::new() });
+                                            }
+                                            if let Some(next_var) = &window.end_next {
+                                                frame.insert(next_var.clone(), seq.get(end + 1).cloned().into_iter().collect());
                                             }
                                             let mut trial_vars = tuple.vars.clone();
                                             trial_vars.push(frame);
@@ -972,11 +1011,29 @@ impl Runtime {
                                 for (start, last) in windows {
                                     let mut frame = HashMap::new();
                                     frame.insert(binding.name.clone(), seq[start..=last].to_vec());
+                                    if let Some(item_var) = &window.start_item {
+                                        frame.insert(item_var.clone(), vec![seq[start].clone()]);
+                                    }
                                     if let Some(at) = &window.start_at {
                                         frame.insert(at.clone(), vec![Item::Int(start as i64 + 1)]);
                                     }
+                                    if let Some(previous) = &window.start_previous {
+                                        frame.insert(previous.clone(), if start > 0 { vec![seq[start - 1].clone()] } else { Vec::new() });
+                                    }
+                                    if let Some(next_var) = &window.start_next {
+                                        frame.insert(next_var.clone(), seq.get(start + 1).cloned().into_iter().collect());
+                                    }
+                                    if let Some(item_var) = &window.end_item {
+                                        frame.insert(item_var.clone(), vec![seq[last].clone()]);
+                                    }
                                     if let Some(at) = &window.end_at {
                                         frame.insert(at.clone(), vec![Item::Int(last as i64 + 1)]);
+                                    }
+                                    if let Some(previous) = &window.end_previous {
+                                        frame.insert(previous.clone(), if last > 0 { vec![seq[last - 1].clone()] } else { Vec::new() });
+                                    }
+                                    if let Some(next_var) = &window.end_next {
+                                        frame.insert(next_var.clone(), seq.get(last + 1).cloned().into_iter().collect());
                                     }
                                     let mut vars = tuple.vars.clone();
                                     vars.push(frame);
@@ -1694,9 +1751,60 @@ pub fn compare_items_pub(a: &Item, b: &Item) -> Ordering {
 
 fn datetime_seconds(item: &Item) -> Option<f64> {
     let text = item.string_value();
-    chrono::DateTime::parse_from_rfc3339(text.trim())
+    if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(text.trim()) {
+        return Some(dt.timestamp() as f64 + dt.timestamp_subsec_nanos() as f64 / 1_000_000_000.0);
+    }
+    chrono::NaiveDateTime::parse_from_str(text.trim(), "%Y-%m-%dT%H:%M:%S%.f")
         .ok()
-        .map(|dt| dt.timestamp() as f64 + dt.timestamp_subsec_nanos() as f64 / 1_000_000_000.0)
+        .map(|dt| dt.and_utc().timestamp() as f64 + dt.and_utc().timestamp_subsec_nanos() as f64 / 1_000_000_000.0)
+}
+
+fn temporal_seconds(item: &Item) -> Option<f64> {
+    match item.annotation() {
+        Some("xs:date") => {
+            let date = chrono::NaiveDate::parse_from_str(item.string_value().trim(), "%Y-%m-%d").ok()?;
+            Some(date.and_hms_opt(0, 0, 0)?.and_utc().timestamp() as f64)
+        }
+        Some("xs:dateTime") => datetime_seconds(item),
+        Some("xs:dayTimeDuration") | Some("xs:yearMonthDuration") | Some("xs:duration") | Some("xs:time") => None,
+        _ => datetime_seconds(item),
+    }
+}
+
+fn add_temporal_day_time_duration(temporal: &Item, duration: &Item) -> Option<Item> {
+    if duration.annotation() != Some("xs:dayTimeDuration") {
+        return None;
+    }
+    let seconds = duration.untyped().to_number()?;
+    let millis = (seconds * 1000.0).round() as i64;
+    match temporal.annotation() {
+        Some("xs:date") => {
+            let date = chrono::NaiveDate::parse_from_str(temporal.string_value().trim(), "%Y-%m-%d").ok()?;
+            let result = date.and_hms_opt(0, 0, 0)? + chrono::Duration::milliseconds(millis);
+            Some(Item::Typed(
+                Box::new(Item::String(result.date().format("%Y-%m-%d").to_string())),
+                "xs:date".into(),
+            ))
+        }
+        Some("xs:dateTime") => {
+            let text = temporal.string_value();
+            if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(text.trim()) {
+                let result = dt + chrono::Duration::milliseconds(millis);
+                Some(Item::Typed(
+                    Box::new(Item::String(result.to_rfc3339_opts(chrono::SecondsFormat::AutoSi, true))),
+                    "xs:dateTime".into(),
+                ))
+            } else {
+                let dt = chrono::NaiveDateTime::parse_from_str(text.trim(), "%Y-%m-%dT%H:%M:%S%.f").ok()?;
+                let result = dt + chrono::Duration::milliseconds(millis);
+                Some(Item::Typed(
+                    Box::new(Item::String(result.format("%Y-%m-%dT%H:%M:%S%.f").to_string())),
+                    "xs:dateTime".into(),
+                ))
+            }
+        }
+        _ => None,
+    }
 }
 
 pub fn numeric_item(item: &Item) -> Option<(Item, bool)> {

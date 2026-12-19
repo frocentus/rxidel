@@ -1,0 +1,109 @@
+use std::process::{Command, Output, Stdio};
+
+fn bin() -> &'static str {
+    env!("CARGO_BIN_EXE_rxidel")
+}
+
+fn run_xquery(expression: &str) -> Output {
+    Command::new(bin())
+        .args(["--xquery", expression])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .env_remove("XIDEL_OPTIONS")
+        .output()
+        .expect("run rxidel")
+}
+
+fn assert_xquery(expression: &str, expected: &str) {
+    let out = run_xquery(expression);
+    let stdout = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
+    let stderr = String::from_utf8_lossy(&out.stderr).replace("\r\n", "\n");
+    assert!(out.status.success(), "query failed: {}\nstdout: {}\nstderr: {}", expression, stdout, stderr);
+    assert_eq!(stdout, expected, "query: {}\nstderr: {}", expression, stderr);
+}
+
+#[test]
+fn integer_and_datetime_formatting_match_xidel() {
+    assert_xquery(
+        r##"string-join((format-integer(42, "I"), format-integer(42, "i"), format-integer(7, "0000"), format-integer(1234, "#,##0"), format-integer(12, "1;o"), format-integer(21, "w;o")), "|")"##,
+        "XLII|xlii|0007|1,234|12th|twenty-first\n",
+    );
+    assert_xquery(
+        r#"format-integer(2024, "w"), format-integer(1, "I"), format-integer(9, "I")"#,
+        "two thousand twenty-four\nI\nIX\n",
+    );
+    assert_xquery(
+        r#"format-date(xs:date("2020-01-02"), "[MNn] [D1o], [Y]")"#,
+        "January 2nd, 2020\n",
+    );
+    assert_xquery(
+        r#"format-dateTime(xs:dateTime("2020-01-02T03:04:05"), "[Y]-[M01]-[D01] [F] [FNn] [D1o] [P] [f001]")"#,
+        "2020-01-02 thursday Thursday 2nd am 000\n",
+    );
+    assert_xquery(
+        r#"format-dateTime(xs:dateTime("2020-01-02T03:04:05+05:30"), "[H01]:[m01] [Z] | [z]")"#,
+        "03:04 +05:30 | GMT+05:30\n",
+    );
+    assert_xquery(
+        r#"format-dateTime(xs:dateTime("2020-01-02T03:04:05"), "[H01]:[m01] [Z]")"#,
+        "03:04 \n",
+    );
+}
+
+#[test]
+fn date_time_duration_arithmetic_and_components_match_xidel() {
+    assert_xquery(
+        r#"xs:date("2020-03-01") - xs:date("2020-02-01")"#,
+        "P29D\n",
+    );
+    assert_xquery(
+        r#"xs:dateTime("2020-01-02T03:04:05") - xs:dateTime("2020-01-01T03:04:05")"#,
+        "P1D\n",
+    );
+    assert_xquery(
+        r#"xs:dateTime("2020-01-02T03:04:05+02:00") - xs:dateTime("2020-01-01T23:04:05Z")"#,
+        "PT2H\n",
+    );
+    assert_xquery(
+        r#"xs:date("2020-01-02") + xs:dayTimeDuration("P1D")"#,
+        "2020-01-03\n",
+    );
+    assert_xquery(
+        r#"xs:date("2020-01-01") + xs:dayTimeDuration("PT6H")"#,
+        "2020-01-01\n",
+    );
+    assert_xquery(
+        r#"xs:dateTime("2020-01-02T03:04:05") + xs:dayTimeDuration("PT1H")"#,
+        "2020-01-02T04:04:05\n",
+    );
+    assert_xquery(
+        r#"years-from-duration(xs:yearMonthDuration("P2Y3M")), months-from-duration(xs:yearMonthDuration("P2Y3M")), days-from-duration(xs:dayTimeDuration("P3DT4H")), hours-from-duration(xs:dayTimeDuration("P3DT4H"))"#,
+        "2\n3\n3\n4\n",
+    );
+}
+
+#[test]
+fn window_previous_and_next_bindings_are_available() {
+    assert_xquery(
+        r#"for tumbling window $w in (1 to 3) start $s at $sp previous $prev when true() return concat($sp, ":", count($prev))"#,
+        "1:0\n2:1\n3:1\n",
+    );
+    assert_xquery(
+        r#"for tumbling window $w in (1 to 4) start $s at $sp next $sn when $sp mod 2 = 1 end $e at $ep previous $pe when $e mod 2 = 0 return concat($sp, ":", $sn, ":", $ep, ":", $pe, ":", count($w))"#,
+        "1:2:2:1:2\n3:4:4:3:2\n",
+    );
+}
+
+#[test]
+fn collation_environment_and_id_helpers_are_available() {
+    assert_xquery(
+        "default-collation()",
+        "http://www.benibela.de/2012/pxp/case-insensitive-clever\n",
+    );
+    assert_xquery("exists(available-environment-variables())", "true\n");
+    assert_xquery(
+        r#"count(element-with-id("x", document{<a xml:id="x"/>})), count(idref("x", document{<a id="x"/>}))"#,
+        "1\n1\n",
+    );
+}

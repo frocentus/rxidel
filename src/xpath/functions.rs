@@ -532,7 +532,14 @@ pub fn call_builtin(runtime: &mut Runtime, name: &str, args: Vec<Sequence>, ctx:
             let picture = s_arg(&args, 1);
             Ok(vec![Item::String(format_number_picture(n, &picture))])
         }
-        "format-integer" => Ok(vec![Item::String(s_arg(&args, 0))]),
+        "format-integer" => {
+            let number = int_arg(&args, 0, 0);
+            let picture = s_arg(&args, 1);
+            let formatted = format_integer_value(number, &picture).ok_or_else(|| {
+                err("FODF1310", format!("invalid format-integer picture `{}`", picture))
+            })?;
+            Ok(vec![Item::String(formatted)])
+        }
 
         // ---- numbers ----
         "int" => {
@@ -1067,6 +1074,36 @@ pub fn call_builtin(runtime: &mut Runtime, name: &str, args: Vec<Sequence>, ctx:
             let name = s_arg(&args, 0);
             Ok(std::env::var(name).map(|v| vec![Item::String(v)]).unwrap_or_default())
         }
+        "available-environment-variables" => Ok(std::env::vars()
+            .map(|(name, _)| Item::String(name))
+            .collect()),
+        "default-collation" => Ok(vec![Item::String(
+            "http://www.benibela.de/2012/pxp/case-insensitive-clever".to_string(),
+        )]),
+        "idref" | "element-with-id" => {
+            let id = s_arg(&args, 0);
+            if id.is_empty() {
+                return Ok(Vec::new());
+            }
+            let root = if args.len() > 1 {
+                first(&args, 1).and_then(|item| item.as_node().cloned())
+            } else {
+                ctx.context_item().and_then(|item| item.as_node().cloned())
+            };
+            let Some(root) = root else {
+                return Ok(Vec::new());
+            };
+            Ok(root
+                .descendants()
+                .into_iter()
+                .filter(|node| {
+                    node.is_element()
+                        && (node.attr("xml:id") == Some(id.as_str())
+                            || node.attr("id") == Some(id.as_str()))
+                })
+                .map(Item::Node)
+                .collect())
+        }
         "function-arity" => {
             let n = first(&args, 0);
             match n {
@@ -1129,6 +1166,12 @@ pub fn call_builtin(runtime: &mut Runtime, name: &str, args: Vec<Sequence>, ctx:
         "string-to-dateTime" | "dateTime" => Ok(vec![Item::String(s_arg(&args, 0))]),
         "format-dateTime" | "format-date" | "format-time" => format_date_function(local, &args),
         "adjust-dateTime-to-timezone" => adjust_datetime_timezone(&args),
+        "years-from-duration"
+        | "months-from-duration"
+        | "days-from-duration"
+        | "hours-from-duration"
+        | "minutes-from-duration"
+        | "seconds-from-duration" => duration_component(local, &args),
 
         // ---- Xidel / rxidel extensions ----
         "extract" => xidel_extract(&args),
@@ -1467,18 +1510,42 @@ fn parse_day_time_duration(text: &str) -> Option<f64> {
 fn format_date_function(local: &str, args: &[Sequence]) -> XResult<Sequence> {
     let input = s_arg(args, 0);
     let picture = s_arg(args, 1);
-    let naive = if local == "format-time" {
-        chrono::NaiveTime::parse_from_str(&input, "%H:%M:%S%.f").ok()
-            .map(|time| chrono::NaiveDate::from_ymd_opt(1970, 1, 1).unwrap().and_time(time))
+    let (value, offset): (chrono::NaiveDateTime, Option<chrono::FixedOffset>) = if local == "format-time" {
+        if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(&format!("1970-01-01T{}", input)) {
+            (dt.naive_local(), Some(*dt.offset()))
+        } else {
+            let time = chrono::NaiveTime::parse_from_str(&input, "%H:%M:%S%.f").ok();
+            let Some(time) = time else {
+                return Err(err("FORG0001", format!("invalid time value `{}`", input)));
+            };
+            (chrono::NaiveDate::from_ymd_opt(1970, 1, 1).unwrap().and_time(time), None)
+        }
     } else if local == "format-date" {
-        chrono::NaiveDate::parse_from_str(&input, "%Y-%m-%d").ok()
-            .and_then(|date| date.and_hms_opt(0, 0, 0))
+        let date_part = input.get(..10).unwrap_or(&input);
+        let zone_part = input.get(10..).unwrap_or("");
+        let date = chrono::NaiveDate::parse_from_str(date_part, "%Y-%m-%d").ok();
+        let Some(date) = date else {
+            return Err(err("FORG0001", format!("invalid date value `{}`", input)));
+        };
+        let offset = if zone_part.is_empty() {
+            None
+        } else {
+            chrono::DateTime::parse_from_str(
+                &format!("{}T00:00:00{}", date, zone_part),
+                "%Y-%m-%dT%H:%M:%S%:z",
+            )
+            .ok()
+            .map(|dt| *dt.offset())
+        };
+        (date.and_hms_opt(0, 0, 0).unwrap(), offset)
+    } else if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(&input) {
+        (dt.naive_local(), Some(*dt.offset()))
     } else {
-        chrono::NaiveDateTime::parse_from_str(&input, "%Y-%m-%dT%H:%M:%S%.f").ok()
-            .or_else(|| chrono::DateTime::parse_from_rfc3339(&input).ok().map(|dt| dt.naive_local()))
-    };
-    let Some(value) = naive else {
-        return Err(err("FORG0001", format!("invalid date/time value `{}`", input)));
+        let parsed = chrono::NaiveDateTime::parse_from_str(&input, "%Y-%m-%dT%H:%M:%S%.f").ok();
+        let Some(parsed) = parsed else {
+            return Err(err("FORG0001", format!("invalid date/time value `{}`", input)));
+        };
+        (parsed, None)
     };
     use chrono::{Datelike, Timelike};
     let mut out = String::new();
@@ -1505,10 +1572,75 @@ fn format_date_function(local: &str, args: &[Sequence]) -> XResult<Sequence> {
         } else {
             spec[..digits].parse::<usize>().ok().filter(|w| *w > 0).unwrap_or(1)
         };
+        let modifier = &spec[digits..];
+        let name_style = if modifier.contains('N') && modifier.contains('n') {
+            Some("title")
+        } else if modifier.starts_with('N') {
+            Some("upper")
+        } else if modifier.starts_with('n') {
+            Some("lower")
+        } else {
+            None
+        };
+        let month_names = [
+            "january", "february", "march", "april", "may", "june", "july",
+            "august", "september", "october", "november", "december",
+        ];
+        let weekday_names = [
+            "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday",
+        ];
+        let styled_name = |name: &str, style: Option<&str>| match style {
+            Some("upper") => name.to_ascii_uppercase(),
+            Some("title") => {
+                let mut chars = name.chars();
+                chars.next().map(|c| c.to_ascii_uppercase()).into_iter().chain(chars).collect()
+            }
+            _ => name.to_string(),
+        };
+        if component == 'Z' || component == 'z' {
+            if let Some(offset) = offset {
+                let total_minutes = offset.local_minus_utc() / 60;
+                let sign = if total_minutes >= 0 { '+' } else { '-' };
+                let minutes = total_minutes.abs();
+                let zone = if component == 'Z' {
+                    format!("{}{:02}:{:02}", sign, minutes / 60, minutes % 60)
+                } else {
+                    format!("GMT{}{:02}:{:02}", sign, minutes / 60, minutes % 60)
+                };
+                out.push_str(&zone);
+            }
+            continue;
+        }
+        if component == 'F' {
+            let name = weekday_names[value.weekday().num_days_from_monday() as usize];
+            out.push_str(&styled_name(name, name_style.or(Some("lower"))));
+            continue;
+        }
+        if component == 'M' && name_style.is_some() {
+            let name = month_names[(value.month() - 1) as usize];
+            out.push_str(&styled_name(name, name_style));
+            continue;
+        }
+        if component == 'P' {
+            let text = if value.hour() < 12 { "am" } else { "pm" };
+            out.push_str(&if modifier.starts_with('N') {
+                text.to_ascii_uppercase()
+            } else {
+                text.to_string()
+            });
+            continue;
+        }
+        if component == 'f' {
+            let frac = format!("{:09}", value.nanosecond());
+            out.push_str(&frac[..width.min(9)]);
+            continue;
+        }
         let numeric = match component {
             'Y' => Some(value.year() as i64),
             'M' => Some(value.month() as i64),
             'D' => Some(value.day() as i64),
+            'd' => Some(value.ordinal() as i64),
+            'W' => Some(value.iso_week().week() as i64),
             'H' => Some(value.hour() as i64),
             'm' => Some(value.minute() as i64),
             's' => Some(value.second() as i64),
@@ -1516,7 +1648,13 @@ fn format_date_function(local: &str, args: &[Sequence]) -> XResult<Sequence> {
             _ => None,
         };
         if let Some(number) = numeric {
+            if modifier.starts_with('o') {
+                out.push_str(&ordinal_number(number));
+            } else if modifier.starts_with('w') || modifier.starts_with('W') {
+                out.push_str(&format_integer_value(number, &format!("w{}", modifier.get(1..).unwrap_or(""))).unwrap_or_else(|| number.to_string()));
+            } else {
             out.push_str(&format!("{:0width$}", number, width = width));
+            }
         } else {
             out.push('[');
             out.push_str(token);
@@ -1525,6 +1663,148 @@ fn format_date_function(local: &str, args: &[Sequence]) -> XResult<Sequence> {
     }
     out.push_str(rest);
     Ok(vec![Item::String(out)])
+}
+
+fn ordinal_number(number: i64) -> String {
+    let suffix = if (11..=13).contains(&(number % 100).abs()) {
+        "th"
+    } else {
+        match (number % 10).abs() {
+            1 => "st",
+            2 => "nd",
+            3 => "rd",
+            _ => "th",
+        }
+    };
+    format!("{}{}", number, suffix)
+}
+
+fn roman_number(mut number: i64, upper: bool) -> Option<String> {
+    if !(1..=3999).contains(&number) {
+        return None;
+    }
+    let table = [
+        (1000, "M"), (900, "CM"), (500, "D"), (400, "CD"),
+        (100, "C"), (90, "XC"), (50, "L"), (40, "XL"),
+        (10, "X"), (9, "IX"), (5, "V"), (4, "IV"), (1, "I"),
+    ];
+    let mut out = String::new();
+    for (value, symbol) in table {
+        while number >= value {
+            out.push_str(symbol);
+            number -= value;
+        }
+    }
+    Some(if upper { out } else { out.to_ascii_lowercase() })
+}
+
+fn alphabetic_number(mut number: i64, upper: bool) -> Option<String> {
+    if number <= 0 {
+        return None;
+    }
+    let mut chars = Vec::new();
+    while number > 0 {
+        number -= 1;
+        chars.push((b'a' + (number % 26) as u8) as char);
+        number /= 26;
+    }
+    chars.reverse();
+    let out: String = chars.into_iter().collect();
+    Some(if upper { out.to_ascii_uppercase() } else { out })
+}
+
+fn number_words(number: u64) -> String {
+    const ONES: [&str; 20] = [
+        "zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine",
+        "ten", "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen",
+        "seventeen", "eighteen", "nineteen",
+    ];
+    const TENS: [&str; 10] = [
+        "", "", "twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety",
+    ];
+    fn below_thousand(n: u64) -> String {
+        if n < 20 {
+            return ONES[n as usize].to_string();
+        }
+        if n < 100 {
+            let tens = TENS[(n / 10) as usize];
+            return if n.is_multiple_of(10) { tens.to_string() } else { format!("{}-{}", tens, ONES[(n % 10) as usize]) };
+        }
+        let rest = n % 100;
+        let head = format!("{} hundred", ONES[(n / 100) as usize]);
+        if rest == 0 { head } else { format!("{} {}", head, below_thousand(rest)) }
+    }
+    if number == 0 {
+        return "zero".to_string();
+    }
+    let scales = [(1_000_000_000_000u64, "trillion"), (1_000_000_000, "billion"), (1_000_000, "million"), (1_000, "thousand")];
+    let mut parts = Vec::new();
+    let mut rest = number;
+    for (scale, name) in scales {
+        if rest >= scale {
+            parts.push(format!("{} {}", below_thousand(rest / scale), name));
+            rest %= scale;
+        }
+    }
+    if rest > 0 {
+        parts.push(below_thousand(rest));
+    }
+    parts.join(" ")
+}
+
+fn ordinal_words(words: &str) -> String {
+    let suffixes = [
+        ("one", "first"), ("two", "second"), ("three", "third"), ("five", "fifth"),
+        ("eight", "eighth"), ("nine", "ninth"), ("twelve", "twelfth"),
+    ];
+    for (cardinal, ordinal) in suffixes {
+        if let Some(prefix) = words.strip_suffix(cardinal) {
+            return format!("{}{}", prefix, ordinal);
+        }
+    }
+    if let Some(prefix) = words.strip_suffix('y') {
+        return format!("{}ieth", prefix);
+    }
+    format!("{}th", words)
+}
+
+fn format_integer_value(number: i64, picture: &str) -> Option<String> {
+    let (primary, modifier) = picture.split_once(';').unwrap_or((picture, ""));
+    let negative = number < 0;
+    let magnitude = number.unsigned_abs();
+    let mut out = match primary {
+        "I" => roman_number(number, true)?,
+        "i" => roman_number(number, false)?,
+        "A" => alphabetic_number(number, true)?,
+        "a" => alphabetic_number(number, false)?,
+        "w" | "W" => {
+            let words = number_words(magnitude);
+            let words = if modifier.starts_with('o') { ordinal_words(&words) } else { words };
+            if negative { format!("minus {}", words) } else { words }
+        }
+        _ => {
+            let min_width = primary.chars().filter(|c| *c == '0' || *c == '1').count().max(1);
+            let grouped = primary.contains(',');
+            let digits = format!("{:0width$}", magnitude, width = min_width);
+            let group_size = if grouped {
+                primary.rsplit(',').next().unwrap_or(primary).len().max(1)
+            } else {
+                0
+            };
+            let mut formatted = String::new();
+            for (i, ch) in digits.chars().enumerate() {
+                if group_size > 0 && i > 0 && (digits.len() - i) % group_size == 0 {
+                    formatted.push(',');
+                }
+                formatted.push(ch);
+            }
+            if negative { format!("-{}", formatted) } else { formatted }
+        }
+    };
+    if modifier.starts_with('o') && primary.chars().all(|c| c.is_ascii_digit()) {
+        out = ordinal_number(number);
+    }
+    Some(out)
 }
 
 fn adjust_datetime_timezone(args: &[Sequence]) -> XResult<Sequence> {
@@ -1542,6 +1822,64 @@ fn adjust_datetime_timezone(args: &[Sequence]) -> XResult<Sequence> {
     Ok(vec![Item::String(
         adjusted.to_rfc3339_opts(chrono::SecondsFormat::AutoSi, true),
     )])
+}
+
+fn duration_component(local: &str, args: &[Sequence]) -> XResult<Sequence> {
+    let input = s_arg(args, 0);
+    if input.is_empty() {
+        return Ok(Vec::new());
+    }
+    let text = input.trim();
+    let sign = if text.starts_with('-') { -1.0 } else { 1.0 };
+    let body = text.trim_start_matches(['-', '+']);
+    let annotation = first(args, 0).and_then(|item| item.annotation()).unwrap_or("");
+    let is_day_time = annotation == "xs:dayTimeDuration"
+        || (annotation != "xs:yearMonthDuration"
+            && (body.contains('D') || body.contains('T'))
+            && !body.contains('Y'));
+    if is_day_time {
+        // dayTimeDuration (or a lexical value yielding only day/time fields).
+        let seconds = parse_day_time_duration(text)
+            .ok_or_else(|| err("FORG0001", format!("invalid duration `{}`", input)))?;
+        let total = seconds.abs();
+        let result = match local {
+            "days-from-duration" => (total / 86_400.0).floor(),
+            "hours-from-duration" => ((total % 86_400.0) / 3_600.0).floor(),
+            "minutes-from-duration" => ((total % 3_600.0) / 60.0).floor(),
+            "seconds-from-duration" => total % 60.0,
+            _ => 0.0,
+        };
+        return Ok(vec![if local == "seconds-from-duration" {
+            Item::Float(sign * result)
+        } else {
+            Item::Int((sign * result) as i64)
+        }]);
+    }
+    // yearMonthDuration lexical form.
+    let rest = body.strip_prefix('P').unwrap_or(body);
+    let mut years = 0i64;
+    let mut months = 0i64;
+    let mut number = String::new();
+    for ch in rest.chars() {
+        if ch.is_ascii_digit() {
+            number.push(ch);
+        } else {
+            let value = number.parse::<i64>().unwrap_or(0);
+            number.clear();
+            if ch == 'Y' {
+                years = value;
+            } else if ch == 'M' {
+                months = value;
+            }
+        }
+    }
+    let total_months = (years * 12 + months) * sign as i64;
+    let value = match local {
+        "years-from-duration" => total_months / 12,
+        "months-from-duration" => total_months % 12,
+        _ => 0,
+    };
+    Ok(vec![Item::Int(value)])
 }
 
 fn xs_constructor(local: &str, args: &[Sequence], annotate: bool) -> XResult<Sequence> {
@@ -1594,7 +1932,7 @@ fn xs_constructor(local: &str, args: &[Sequence], annotate: bool) -> XResult<Seq
     };
     let typed_for_arithmetic = matches!(
         local,
-        "date" | "dateTime" | "time" | "yearMonthDuration" | "duration"
+        "date" | "dateTime" | "time" | "yearMonthDuration" | "dayTimeDuration" | "duration"
     );
     if annotate || typed_for_arithmetic {
         Ok(vec![Item::Typed(Box::new(result), format!("xs:{}", local))])

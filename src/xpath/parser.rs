@@ -1218,24 +1218,33 @@ impl<'a> Parser<'a> {
                 let name = self.parse_qname()?;
                 self.expect_name("in")?;
                 let expr = self.parse_expr_single()?;
+                let mut start_item = None;
                 let mut start_at = None;
+                let mut start_previous = None;
+                let mut start_next = None;
                 let mut start_when = parse_expr_source("true()")?;
+                let mut end_item = None;
                 let mut end_at = None;
+                let mut end_previous = None;
+                let mut end_next = None;
                 let mut end_when = None;
                 if self.eat_name("start")? {
                     if self.eat_tok(&Tok::Dollar)? {
-                        let _ = self.parse_qname()?;
+                        start_item = Some(self.parse_qname()?);
                     }
                     if self.eat_name("at")? {
                         self.expect_tok(&Tok::Dollar)?;
                         start_at = Some(self.parse_qname()?);
                     }
-                    // Optional previous/next bindings are parsed but not
-                    // exposed yet.
                     for _ in 0..2 {
-                        if self.eat_name("previous")? || self.eat_name("next")? {
+                        if self.eat_name("previous")? {
                             self.expect_tok(&Tok::Dollar)?;
-                            let _ = self.parse_qname()?;
+                            start_previous = Some(self.parse_qname()?);
+                        } else if self.eat_name("next")? {
+                            self.expect_tok(&Tok::Dollar)?;
+                            start_next = Some(self.parse_qname()?);
+                        } else {
+                            break;
                         }
                     }
                     self.expect_name("when")?;
@@ -1243,16 +1252,21 @@ impl<'a> Parser<'a> {
                 }
                 if self.eat_name("end")? {
                     if self.eat_tok(&Tok::Dollar)? {
-                        let _ = self.parse_qname()?;
+                        end_item = Some(self.parse_qname()?);
                     }
                     if self.eat_name("at")? {
                         self.expect_tok(&Tok::Dollar)?;
                         end_at = Some(self.parse_qname()?);
                     }
                     for _ in 0..2 {
-                        if self.eat_name("previous")? || self.eat_name("next")? {
+                        if self.eat_name("previous")? {
                             self.expect_tok(&Tok::Dollar)?;
-                            let _ = self.parse_qname()?;
+                            end_previous = Some(self.parse_qname()?);
+                        } else if self.eat_name("next")? {
+                            self.expect_tok(&Tok::Dollar)?;
+                            end_next = Some(self.parse_qname()?);
+                        } else {
+                            break;
                         }
                     }
                     self.expect_name("when")?;
@@ -1265,9 +1279,15 @@ impl<'a> Parser<'a> {
                     expr,
                     window: Some(WindowSpec {
                         sliding,
+                        start_item,
                         start_at,
+                        start_previous,
+                        start_next,
                         start_when,
+                        end_item,
                         end_at,
+                        end_previous,
+                        end_next,
                         end_when,
                     }),
                 });

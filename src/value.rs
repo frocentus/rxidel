@@ -62,6 +62,13 @@ impl Item {
 
     /// XPath string-value / casting to string.
     pub fn string_value(&self) -> String {
+        if let Item::Typed(inner, annotation) = self {
+            if annotation == "xs:dayTimeDuration" {
+                if let Some(seconds) = inner.to_number() {
+                    return format_day_time_duration(seconds);
+                }
+            }
+        }
         match self.untyped() {
             Item::Node(n) => n.string_value(),
             Item::String(s) => s.clone(),
@@ -214,6 +221,54 @@ pub fn format_double(f: f64) -> String {
     } else {
         s
     }
+}
+
+/// Canonical XSD lexical form for a dayTimeDuration represented as seconds.
+pub fn format_day_time_duration(seconds: f64) -> String {
+    if seconds == 0.0 || !seconds.is_finite() {
+        return "PT0S".to_string();
+    }
+    let negative = seconds < 0.0;
+    let total_micros = (seconds.abs() * 1_000_000.0).round() as i128;
+    let days = total_micros / 86_400_000_000;
+    let remainder = total_micros % 86_400_000_000;
+    let hours = remainder / 3_600_000_000;
+    let remainder = remainder % 3_600_000_000;
+    let minutes = remainder / 60_000_000;
+    let micros = remainder % 60_000_000;
+    let mut out = String::new();
+    if negative {
+        out.push('-');
+    }
+    out.push('P');
+    if days > 0 {
+        out.push_str(&format!("{}D", days));
+    }
+    let has_time = hours > 0 || minutes > 0 || micros > 0 || days == 0;
+    if has_time {
+        out.push('T');
+        if hours > 0 {
+            out.push_str(&format!("{}H", hours));
+        }
+        if minutes > 0 {
+            out.push_str(&format!("{}M", minutes));
+        }
+        if micros > 0 || (hours == 0 && minutes == 0) {
+            if micros == 0 {
+                out.push_str("0S");
+            } else {
+                let whole = micros / 1_000_000;
+                let fraction = micros % 1_000_000;
+                if fraction == 0 {
+                    out.push_str(&format!("{}S", whole));
+                } else {
+                    let frac = format!("{:06}", fraction);
+                    out.push_str(&format!("{}.{}S", whole, frac.trim_end_matches('0')));
+                }
+            }
+        }
+    }
+    out
 }
 
 pub fn format_number(n: &Item) -> String {

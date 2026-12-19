@@ -616,6 +616,9 @@ fn json_compact_spaced_item(item: &Item) -> String {
 
 pub fn render_item_adhoc(item: &Item, opts: &OutputOptions) -> String {
     match item {
+        Item::Typed(inner, annotation) if annotation == "xs:dayTimeDuration" => {
+            format_day_time_duration(inner.to_number().unwrap_or(0.0))
+        }
         Item::Typed(inner, _) => render_item_adhoc(inner, opts),
         Item::String(s) => {
             if opts.print_type_annotations {
