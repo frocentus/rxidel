@@ -622,6 +622,9 @@ pub fn render_item_adhoc(item: &Item, opts: &OutputOptions) -> String {
         Item::Typed(inner, annotation) if annotation == "xs:decimal-literal" => {
             inner.string_value()
         }
+        Item::Typed(inner, annotation) if matches!(annotation.as_str(), "xs:float" | "xs:double") => {
+            inner.to_number().map(format_xpath_float).unwrap_or_default()
+        }
         Item::Typed(inner, _) => render_item_adhoc(inner, opts),
         Item::String(s) => {
             if opts.print_type_annotations {

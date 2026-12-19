@@ -121,6 +121,10 @@ fn decimal_arithmetic_and_comparison_are_exact() {
     assert_xquery(r#"xs:decimal("1.0") div 4"#, "0.25\n");
     assert_xquery(r#"xs:decimal("5.5") idiv 2"#, "2\n");
     assert_xquery(r#"xs:decimal("5.5") mod 2"#, "1.5\n");
+    assert_xquery(
+        r#"floor(xs:decimal("617375191608514839")), ceiling(xs:decimal("-999999999999999999")), round(-1.5), round(1, 2)"#,
+        "617375191608514839\n-999999999999999999\n-1\n1\n",
+    );
 }
 
 #[test]

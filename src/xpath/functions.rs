@@ -699,29 +699,54 @@ pub fn call_builtin(runtime: &mut Runtime, name: &str, args: Vec<Sequence>, ctx:
             }
         }
         "ceiling" | "floor" | "round" | "round-half-to-even" => {
-            if args.len() != 1 {
+            let allows_precision = matches!(local, "round" | "round-half-to-even");
+            if args.is_empty() || args.len() > if allows_precision { 2 } else { 1 } {
                 return Err(err(
                     "XPST0017",
-                    format!("{} expects exactly one argument", local),
+                    format!("{} has invalid arity", local),
                 ));
             }
+            let precision = if args.len() == 2 { int_arg(&args, 1, 0) } else { 0 };
             let v = first(&args, 0).cloned().or_else(|| ctx.context_item().cloned());
             let Some(it) = v else { return Ok(Vec::new()); };
-            if let Item::Int(_) = it {
+            if is_decimal(&it) {
+                let decimal = decimal_from_item(&it)
+                    .ok_or_else(|| err("XPTY0004", "numeric function expects a number"))?;
+                let rounded = match local {
+                    "ceiling" => decimal.with_scale_round(precision, bigdecimal::RoundingMode::Ceiling),
+                    "floor" => decimal.with_scale_round(precision, bigdecimal::RoundingMode::Floor),
+                    "round" => {
+                        let mode = if decimal < 0 {
+                            bigdecimal::RoundingMode::HalfDown
+                        } else {
+                            bigdecimal::RoundingMode::HalfUp
+                        };
+                        decimal.with_scale_round(precision, mode)
+                    }
+                    _ => decimal.with_scale_round(precision, bigdecimal::RoundingMode::HalfEven),
+                };
+                return Ok(vec![decimal_item(rounded)]);
+            }
+            if matches!(it.untyped(), Item::Int(_)) && precision >= 0 {
                 return Ok(vec![it]);
             }
             let f = it.to_number().ok_or_else(|| err("XPTY0004", "numeric function expects a number"))?;
-            if let Item::Int(_) = it {
-                return Ok(vec![it]);
-            }
+            let factor = 10f64.powi(precision as i32);
+            let scaled = f * factor;
             let r = match local {
-                "ceiling" => f.ceil(),
-                "floor" => f.floor(),
-                "round" => (f + 0.5).floor(),
-                _ => f.round_ties_even(),
-            };
+                "ceiling" => scaled.ceil(),
+                "floor" => scaled.floor(),
+                "round" => (scaled + 0.5).floor(),
+                _ => scaled.round_ties_even(),
+            } / factor;
             let r = if r == 0.0 && f.is_sign_negative() { -0.0 } else { r };
-            Ok(vec![Item::Float(r)])
+            let rounded = Item::Float(r);
+            Ok(vec![match it.annotation() {
+                Some(annotation @ ("xs:float" | "xs:double")) => {
+                    Item::Typed(Box::new(rounded), annotation.to_string())
+                }
+                _ => rounded,
+            }])
         }
         "sum" => {
             let seq = args.first().cloned().unwrap_or_default();

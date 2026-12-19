@@ -50,12 +50,12 @@ function test sets (`fn-abs`, `fn-string-length`, `fn-concat`, `fn-empty`,
 
 | Scope | Passed | Failed | Skipped | Total |
 | --- | ---: | ---: | ---: | ---: |
-| 19 selected sets | 1089 | 33 | 376 | 1498 |
+| 19 selected sets | 1100 | 22 | 376 | 1498 |
 
-Of the 1122 executed cases, 1089 pass. The remaining 33 failures are grouped in
-numeric bounds/formatting (`fn-floor` 7, `fn-ceiling` 4, `fn-round` 1),
-Unicode collation (`fn-starts-with` 9, `fn-ends-with` 8) and two boolean and
-two string-join edge cases. The 376 skips include 151 `assert-type` assertions
+Of the 1122 executed cases, 1100 pass. Of the remaining 22 failures, 17 are
+Unicode collation cases (`fn-starts-with` 9, `fn-ends-with` 8); the other five
+are one round edge case, two boolean and two string-join compatibility choices.
+The 376 skips include 151 `assert-type` assertions
 the harness cannot yet evaluate, 105 source-document environments, 80
 external-parameter environments and dependencies such as UCA fallback,
 higher-order functions and schema validation. This subset is not representative
