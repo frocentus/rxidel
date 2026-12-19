@@ -50,12 +50,13 @@ function test sets (`fn-abs`, `fn-string-length`, `fn-concat`, `fn-empty`,
 
 | Scope | Passed | Failed | Skipped | Total |
 | --- | ---: | ---: | ---: | ---: |
-| 19 selected sets | 1100 | 22 | 376 | 1498 |
+| 19 selected sets | 1119 | 1 | 378 | 1498 |
 
-Of the 1122 executed cases, 1100 pass. Of the remaining 22 failures, 17 are
-Unicode collation cases (`fn-starts-with` 9, `fn-ends-with` 8); the other five
-are one round edge case, two boolean and two string-join compatibility choices.
-The 376 skips include 151 `assert-type` assertions
+Of the 1120 executed cases, 1119 pass. The single failure is
+`fn-string-join-27`: rxidel intentionally keeps Xidel's implicit conversion of
+non-string items in two-argument `string-join()`, while strict W3C rules require
+`XPTY0004`. Legacy-only spec-version cases are skipped separately. The 378 skips
+include 151 `assert-type` assertions
 the harness cannot yet evaluate, 105 source-document environments, 80
 external-parameter environments and dependencies such as UCA fallback,
 higher-order functions and schema validation. This subset is not representative
@@ -64,10 +65,11 @@ Markdown and JSON reports contain every skip reason and failure query/output.
 
 ## Current implementation status
 
-The first standards milestone added exact arbitrary-precision decimal
-arithmetic, formatting improvements, day/time duration arithmetic and
-widening of window `previous`/`next` bindings. The next harness improvement
-should add `assert-type` and more environment kinds before expanding the set
-selection, so that the pass rate becomes increasingly meaningful.
+The standards milestones added exact arbitrary-precision decimal arithmetic,
+formatting improvements, day/time duration arithmetic, widened window
+bindings, supported collation modes and many 3.1/Xidel helpers. The next harness
+improvement should add `assert-type` and more environment kinds before
+expanding the set selection, so that the pass rate becomes increasingly
+meaningful.
 
 [Back to documentation index](../README.md)

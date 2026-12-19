@@ -121,6 +121,10 @@ def dependency_supported(test_case: ET.Element, set_root: ET.Element) -> tuple[b
         values = (dependency.get("value") or "").split()
         if kind != "spec":
             return False, f"dependency {kind}:{' '.join(values)}"
+        if values and all(value in {"XP20", "XQ10", "XQ11", "XP10"} for value in values) and not any(
+            value.endswith("+") for value in values
+        ):
+            return False, "legacy-only spec version"
         unsupported = [value for value in values if value not in ALLOWED_SPECS]
         if unsupported:
             return False, "spec dependency " + " ".join(unsupported)

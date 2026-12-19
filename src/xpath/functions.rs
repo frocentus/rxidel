@@ -77,6 +77,58 @@ fn int_arg(args: &[Sequence], i: usize, default: i64) -> i64 {
     first(args, i).and_then(|it| it.to_i64()).unwrap_or(default)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CollationMode {
+    Codepoint,
+    AsciiCaseInsensitive,
+    UnicodeCaseInsensitive,
+}
+
+fn collation_mode(uri: &str) -> XResult<CollationMode> {
+    if uri.is_empty()
+        || uri == "http://www.w3.org/2005/xpath-functions/collation/codepoint"
+    {
+        return Ok(CollationMode::Codepoint);
+    }
+    if uri == "http://www.w3.org/2005/xpath-functions/collation/html-ascii-case-insensitive" {
+        return Ok(CollationMode::AsciiCaseInsensitive);
+    }
+    if uri.starts_with("http://www.w3.org/2013/collation/UCA?") {
+        let strength = uri
+            .split(';')
+            .find_map(|part| part.strip_prefix("strength="))
+            .unwrap_or("tertiary");
+        return Ok(match strength {
+            "primary" | "secondary" => CollationMode::UnicodeCaseInsensitive,
+            _ => CollationMode::Codepoint,
+        });
+    }
+    Err(err("FOCH0002", format!("unsupported collation `{}`", uri)))
+}
+
+fn string_relation(
+    args: &[Sequence],
+    collation_arg: usize,
+    left: &str,
+    right: &str,
+    relation: impl FnOnce(&str, &str) -> bool,
+) -> XResult<bool> {
+    let mode = if args.len() > collation_arg {
+        collation_mode(&s_arg(args, collation_arg))?
+    } else {
+        CollationMode::Codepoint
+    };
+    Ok(match mode {
+        CollationMode::Codepoint => relation(left, right),
+        CollationMode::AsciiCaseInsensitive => {
+            relation(&left.to_ascii_lowercase(), &right.to_ascii_lowercase())
+        }
+        CollationMode::UnicodeCaseInsensitive => {
+            relation(&left.to_lowercase(), &right.to_lowercase())
+        }
+    })
+}
+
 fn ctx_node(args: &[Sequence], ctx: &EvalCtx) -> Option<NodeRef> {
     if let Some(it) = first(args, 0) {
         return it.as_node().cloned();
@@ -522,23 +574,28 @@ pub fn call_builtin(runtime: &mut Runtime, name: &str, args: Vec<Sequence>, ctx:
             Ok(vec![Item::String(out)])
         }
         "contains" => {
+            if args.len() < 2 || args.len() > 3 {
+                return Err(err("XPST0017", "contains has invalid arity"));
+            }
             let a = s_arg(&args, 0);
             let b = s_arg(&args, 1);
-            if b.is_empty() {
-                Ok(vec![Item::Bool(a.is_empty())])
-            } else {
-                Ok(vec![Item::Bool(a.contains(&b))])
-            }
+            Ok(vec![Item::Bool(string_relation(&args, 2, &a, &b, |a, b| a.contains(b))?)])
         }
         "starts-with" => {
+            if args.len() < 2 || args.len() > 3 {
+                return Err(err("XPST0017", "starts-with has invalid arity"));
+            }
             let a = s_arg(&args, 0);
             let b = s_arg(&args, 1);
-            Ok(vec![Item::Bool(a.starts_with(&b))])
+            Ok(vec![Item::Bool(string_relation(&args, 2, &a, &b, |a, b| a.starts_with(b))?)])
         }
         "ends-with" => {
+            if args.len() < 2 || args.len() > 3 {
+                return Err(err("XPST0017", "ends-with has invalid arity"));
+            }
             let a = s_arg(&args, 0);
             let b = s_arg(&args, 1);
-            Ok(vec![Item::Bool(a.ends_with(&b))])
+            Ok(vec![Item::Bool(string_relation(&args, 2, &a, &b, |a, b| a.ends_with(b))?)])
         }
         "substring-before" => {
             let a = s_arg(&args, 0);

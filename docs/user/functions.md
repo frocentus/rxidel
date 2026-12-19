@@ -76,6 +76,13 @@ default separator. `join((1,2,3))` returns `"1 2 3"`.
 decimal pictures with grouping and zero padding, Roman numerals, alphabetic
 sequences, English number words and the `;o` ordinal modifier.
 
+`contains()`, `starts-with()` and `ends-with()` accept an optional collation
+URI. The codepoint collation and
+`http://www.w3.org/2005/xpath-functions/collation/html-ascii-case-insensitive`
+are supported. UCA URIs with `strength=primary` or `strength=secondary` use
+Unicode case folding; full locale tailoring, accent folding and UCA fallback
+are not implemented. Other collation URIs raise `FOCH0002`.
+
 ### Numbers and math
 
 `abs()`, `ceiling()`, `floor()`, `round()`, `round-half-to-even()`, `sum()`,

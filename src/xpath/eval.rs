@@ -1591,6 +1591,9 @@ impl Runtime {
             NodeCtor::Text(body) => {
                 let v = self.eval_expr(body, ctx)?;
                 let s = atomize(&v).unwrap_or_default().iter().map(|i| i.string_value()).collect::<Vec<_>>().join(" ");
+                if s.is_empty() {
+                    return Ok(Vec::new());
+                }
                 let mut doc = crate::dom::Document::new(crate::dom::InputFormat::Xml, "", None);
                 let root = doc.root;
                 let id = doc.append_text(root, &s);
