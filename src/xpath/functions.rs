@@ -883,6 +883,19 @@ pub fn call_builtin(runtime: &mut Runtime, name: &str, args: Vec<Sequence>, ctx:
         }
         "ceiling" | "floor" | "round" | "round-half-to-even" => {
             let allows_precision = matches!(local, "round" | "round-half-to-even");
+            let legacy_round = local == "round"
+                && args.len() == 2
+                && runtime
+                    .query_version
+                    .as_deref()
+                    .and_then(|version| version.split('-').next())
+                    == Some("1.0");
+            if legacy_round {
+                return Err(err(
+                    "XPST0017",
+                    "round with an explicit precision is not available in XQuery 1.0",
+                ));
+            }
             if args.is_empty() || args.len() > if allows_precision { 2 } else { 1 } {
                 return Err(err(
                     "XPST0017",

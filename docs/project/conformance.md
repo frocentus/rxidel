@@ -65,21 +65,19 @@ function test sets, the ones passed by `--test-set` in the command above:
 
 | Scope | Passed | Failed | Skipped | Total |
 | --- | ---: | ---: | ---: | ---: |
-| 19 selected sets | 1493 | 5 | 0 | 1498 |
+| 19 selected sets | 1494 | 4 | 0 | 1498 |
 
-All 1498 cases are executed; 1493 pass. The five failures are:
+All 1498 cases are executed; 1494 pass. The four failures are:
 
 | Case | Actual | Expected / assessment |
 | --- | --- | --- |
 | `fn-lower-case:fn-lower-case-19` | `false` | Unicode 7.0 mapping for U+037F differs from the Rust Unicode tables |
-| `fn-round:K-RoundFunc-2` | `1` | `XPST0017`: XQuery 1.0 does not allow the two-argument `round` |
 | `fn-string-join:fn-string-join-27` | `12345` | `XPTY0004` in strict W3C mode; intentional Xidel conversion extension |
 | `fn-string-join:K-StringJoinFunc-1` | `"a string"` | `XPST0017` in XQuery 1.0; intentional Xidel one-argument extension |
 | `fn-upper-case:fn-upper-case-19` | `false` | Unicode 7.0 mapping for U+03FF differs from the Rust Unicode tables |
 
 The two string-join differences preserve original Xidel behaviour. The other
-three failures are two Unicode-version-specific mappings and legacy `round`
-arity. This subset is not representative of the whole QT3 suite and must not
+two failures are Unicode-version-specific case mappings. This subset is not representative of the whole QT3 suite and must not
 be quoted as a global score. The generated Markdown and JSON reports contain
 every failure query/output.
 The measurement is a snapshot of the W3C repository's `master` at that date;
@@ -110,6 +108,7 @@ string conversion/whitespace handling used by `string-length()`. This is a
 focused schema-aware layer, not a full PSVI/XPath schema conformance module.
 The optional modules rely on their upstream crates' limits: XSD 1.0 defaults
 and partial XSLT 3.0. The harness now executes every case in these 19 sets.
-Remaining work is Unicode-version mappings and legacy-mode arity.
+Remaining work is Unicode-version mappings; legacy `round` arity is now checked
+against the declared XQuery version.
 
 [Back to documentation index](../README.md)

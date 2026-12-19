@@ -465,6 +465,7 @@ impl<'a> Parser<'a> {
         // Optional version declaration.  Plain versions select the strict
         // XQuery syntax mode; `-xidel` and `-jsoniq` suffixes re-enable the
         // corresponding extension families.
+        let mut declared_version = None;
         if self.at_name("xquery")? && self.peek_ahead(1)?.kind.is_name("version") {
             self.advance()?;
             self.advance()?;
@@ -477,10 +478,14 @@ impl<'a> Parser<'a> {
                     ));
                 }
             };
+            declared_version = Some(version.clone());
             self.apply_version_declaration(&version);
             self.consume_until_semicolon()?;
         }
-        let mut prolog = Prolog::default();
+        let mut prolog = Prolog {
+            version: declared_version,
+            ..Prolog::default()
+        };
         while self.at_name("declare")? || self.at_name("import")? {
             if self.at_name("declare")? {
                 self.advance()?;
@@ -495,7 +500,7 @@ impl<'a> Parser<'a> {
         } else {
             self.parse_expr()?
         };
-        if prolog.is_empty() {
+        if prolog.is_empty() && prolog.version.is_none() {
             Ok(body)
         } else {
             Ok(Expr::Prolog {

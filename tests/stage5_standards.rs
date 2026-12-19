@@ -244,6 +244,18 @@ fn closure_without_context_item_raises_absent_context_error() {
 }
 
 #[test]
+fn round_precision_respects_xquery_version() {
+    assert_xquery(r#"xquery version "3.1"; round(1, 2)"#, "1\n");
+    let output = run_xquery(r#"xquery version "1.0"; round(1, 2)"#);
+    assert!(!output.status.success(), "two-argument round is not XQuery 1.0");
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("XPST0017"),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
 fn load_xquery_module_returns_variables_and_function_items() {
     let directory = std::env::temp_dir().join(format!("rxidel-load-module-{}", std::process::id()));
     std::fs::create_dir_all(&directory).expect("create module temp directory");

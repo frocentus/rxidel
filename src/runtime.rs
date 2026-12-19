@@ -158,6 +158,8 @@ pub struct Runtime {
     /// sequence and element node id. `None` records a schema-typed complex
     /// element (an annotation without a single simple type code).
     pub schema_types: HashMap<(u64, usize), Option<xsd_schema::XmlTypeCode>>,
+    /// Language version from the optional `xquery version` declaration.
+    pub query_version: Option<String>,
 }
 
 impl Runtime {
@@ -186,6 +188,7 @@ impl Runtime {
             pattern_sibling_orders: HashMap::new(),
             regex_cache: HashMap::new(),
             schema_types: HashMap::new(),
+            query_version: None,
         };
         // Command line / environment variables.
         let cli_vars = rt.config.cli_variables.clone();

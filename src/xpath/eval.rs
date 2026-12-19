@@ -582,6 +582,9 @@ impl Runtime {
     }
 
     fn eval_prolog(&mut self, prolog: &Prolog, ctx: &EvalCtx) -> XResult<()> {
+        if let Some(version) = &prolog.version {
+            self.query_version = Some(version.clone());
+        }
         // Register module imports first (functions can call imported functions).
         for imp in &prolog.imports {
             self.import_module(imp)?;

@@ -7,6 +7,7 @@ use crate::value::{Item, Sequence};
 
 #[derive(Clone, Debug, Default)]
 pub struct Prolog {
+    pub version: Option<String>,
     pub variables: Vec<VarDecl>,
     pub functions: Vec<FunctionDecl>,
     pub namespaces: Vec<(String, String)>,
