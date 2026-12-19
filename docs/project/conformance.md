@@ -15,7 +15,25 @@ documents or schemas are skipped.
 ```sh
 python tools/run_qt3.py \
   --download target/qt3tests \
-  --test-set fn-abs --test-set fn-string-length --test-set fn-concat \
+  --test-set fn-abs \
+  --test-set fn-string-length \
+  --test-set fn-concat \
+  --test-set fn-empty \
+  --test-set fn-exists \
+  --test-set fn-boolean \
+  --test-set fn-not \
+  --test-set fn-true \
+  --test-set fn-false \
+  --test-set fn-lower-case \
+  --test-set fn-upper-case \
+  --test-set fn-substring \
+  --test-set fn-contains \
+  --test-set fn-starts-with \
+  --test-set fn-ends-with \
+  --test-set fn-string-join \
+  --test-set fn-round \
+  --test-set fn-floor \
+  --test-set fn-ceiling \
   --candidate target/verify-gnu/debug/rxidel.exe \
   --output-dir target/qt3-conformance
 ```
@@ -40,13 +58,10 @@ Tests are **skipped and counted separately** when they need:
 This makes the denominator honest while the harness grows. A skipped test is
 never reported as passed.
 
-## Initial baseline
+## Current 19-test-set baseline
 
 Measured on 2026-12-19 against the GNU debug build with 19 self-contained
-function test sets (`fn-abs`, `fn-string-length`, `fn-concat`, `fn-empty`,
-`fn-exists`, `fn-boolean`, `fn-not`, `fn-true`, `fn-false`, `fn-lower-case`,
-`fn-upper-case`, `fn-substring`, `fn-contains`, `fn-starts-with`,
-`fn-ends-with`, `fn-string-join`, `fn-round`, `fn-floor`, `fn-ceiling`):
+function test sets, the ones passed by `--test-set` in the command above:
 
 | Scope | Passed | Failed | Skipped | Total |
 | --- | ---: | ---: | ---: | ---: |
@@ -62,16 +77,48 @@ external-parameter environments and dependencies such as UCA fallback,
 higher-order functions and schema validation. This subset is not representative
 of the whole QT3 suite and must not be quoted as a global score. The generated
 Markdown and JSON reports contain every skip reason and failure query/output.
+The measurement is a snapshot of the W3C repository's `master` at that date;
+`--download` is not version-pinned. Use a local checkout for a longer-lived
+comparison and record its revision with any reported numbers.
+
+## What the skipped cases mean
+
+A skipped case is **unmeasured**: it is neither a pass nor a known rxidel
+defect. The harness deliberately does not guess at unsupported test
+environments or assertions. Of the 378 skipped cases:
+
+| Reason | Cases | What is missing |
+| --- | ---: | --- |
+| `assert-type` | 151 | Harness cannot evaluate static/runtime type assertions yet |
+| environment `source` | 105 | Harness does not load source documents/collections into test environments |
+| environment `param` | 80 | Harness does not bind external query parameters/variables |
+| `advanced-uca-fallback` | 14 | rxidel does not implement advanced UCA collation fallback |
+| `assert-deep-eq` | 8 | Harness comparison layer does not implement this assertion kind |
+| `higherOrderFunctions` feature dependency | 7 | Conservatively gated by the harness; rxidel already supports many higher-order functions, so these are not evidence of an engine gap |
+| environment `schema` | 6 | Harness has no schema-aware query environment; the optional XSD validator does not provide static schema typing |
+| `unicode-version:7.0` | 2 | Exact Unicode-version-specific behaviour is not declared |
+| legacy-only spec version | 2 | Only XPath 1.0/XQuery 1.0 cases, skipped instead of being misclassified in modern mode |
+| `schemaValidation` feature dependency | 2 | No schema-aware XPath/XQuery validation mode |
+| assertion `assert` | 1 | Assertion kind is not implemented by the harness |
+
+Grouped by cause, **358** are gated by the harness or its conservative
+dependency list (160 assertion kinds, 191 environment features, 7
+higher-order-function dependencies), and **20** reflect engine/dependency
+limits (14 advanced UCA fallback, 2 Unicode-version specific, 2 schema-aware
+validation, 2 legacy-only modes). Enabling `assert-type`, source documents and
+external parameters is therefore primarily harness work that would turn
+currently unmeasured cases into real pass/fail evidence.
 
 ## Current implementation status
 
 The standards milestones added exact arbitrary-precision decimal arithmetic,
 formatting improvements, day/time duration arithmetic, widened window
-bindings, supported collation modes, collection/module APIs, optional
-XSD-validated and XSLT-transformed queries, and many 3.1/Xidel helpers. The
-optional modules rely on their upstream crates' limits: XSD 1.0 defaults and
-partial XSLT 3.0. The next harness improvement should add `assert-type` and
-more environment kinds before expanding the set selection, so that the pass
-rate becomes increasingly meaningful.
+bindings, supported collation modes, collection/module APIs, pattern
+`matched-text()` spans, optional XSD-validated and XSLT-transformed queries,
+and many XPath/XQuery 3.1 and Xidel helpers. The optional modules rely on their
+upstream crates' limits: XSD 1.0 defaults and partial XSLT 3.0. The next harness
+improvement should add `assert-type` and more environment kinds before
+expanding the set selection, so that the pass rate becomes increasingly
+meaningful.
 
 [Back to documentation index](../README.md)

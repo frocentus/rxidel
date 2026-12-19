@@ -354,6 +354,9 @@ def main() -> int:
             break
     counts["total"] = counts["passed"] + counts["failed"] + counts["skipped"]
     report["summary"] = {key: counts[key] for key in ("passed", "failed", "skipped", "total")}
+    report["skip_reasons"] = dict(
+        sorted(Counter(item["reason"] for item in report["skipped"]).items())
+    )
     args.output_dir.mkdir(parents=True, exist_ok=True)
     (args.output_dir / "qt3-results.json").write_text(
         json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
@@ -368,7 +371,8 @@ def main() -> int:
         "",
         "This is a self-contained subset result. Tests needing schemas, documents, "
         "external variables or unimplemented assertion kinds are skipped explicitly; "
-        "it is not a full QT3 conformance score.",
+        "a skipped case is unmeasured, neither passed nor failed. This is not a full "
+        "QT3 conformance score.",
         "",
         "## Test sets",
         "",
@@ -377,6 +381,18 @@ def main() -> int:
     ]
     for name, values in report["sets"].items():
         lines.append(f"| {name} | {values.get('passed', 0)} | {values.get('failed', 0)} |")
+    if report["skip_reasons"]:
+        lines += [
+            "",
+            "## Skipped cases by reason",
+            "",
+            "| Skip reason | Cases |",
+            "| --- | ---: |",
+        ]
+        for reason, count in sorted(
+            report["skip_reasons"].items(), key=lambda item: (-item[1], item[0])
+        ):
+            lines.append(f"| {reason} | {count} |")
     if report["failures"]:
         lines += ["", "## First failures", ""]
         for failure in report["failures"][:30]:
