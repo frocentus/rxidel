@@ -155,3 +155,35 @@ fn json_xml_roundtrip_and_xidel_node_helpers() {
         "example.org|8443|/a/b|y|hello world\n",
     );
 }
+
+#[test]
+fn map_array_and_xpath4_helpers() {
+    assert_xquery(
+        r#"count(map:entries(map{"a":1,"b":2})), string-join(map:keys(map:filter(map{"a":1,"b":2}, function($k,$v){$v gt 1})), ",")"#,
+        "2\nb\n",
+    );
+    assert_xquery(
+        r#"array:index-where(["a","b","c"], function($x){$x = "b"})"#,
+        "2\n",
+    );
+    assert_xquery(
+        r#"string-join(characters("a😀"), "|"), string-join(replicate("ab", 3), ",")"#,
+        "a|😀\nab,ab,ab\n",
+    );
+    assert_xquery(
+        r#"identity(42), is-NaN(xs:double("NaN")), is-NaN(1.0), parse-integer("ff",16), exists(parse-integer("zz",10))"#,
+        "42\ntrue\nfalse\n255\nfalse\n",
+    );
+}
+
+#[test]
+fn xsd_validation_and_xslt_modules() {
+    assert_xquery(
+        r#"let $xsd := '<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"><xs:element name="note"><xs:complexType><xs:sequence><xs:element name="to" type="xs:string"/></xs:sequence></xs:complexType></xs:element></xs:schema>' return (x:validate-xsd(parse-xml('<note><to>A</to></note>'), $xsd), x:validate-xsd(parse-xml('<note><bad>A</bad></note>'), $xsd))"#,
+        "true\nfalse\n",
+    );
+    assert_xquery(
+        r#"let $xsl := '<xsl:stylesheet xmlns:xsl="http://www.w3.org/1999/XSL/Transform" version="1.0"><xsl:template match="/"><out><xsl:value-of select="count(//i)"/></out></xsl:template></xsl:stylesheet>' return serialize(x:xslt(parse-xml('<d><i/><i/></d>'), $xsl), map{"method":"xml"})"#,
+        "<out>2</out>\n",
+    );
+}

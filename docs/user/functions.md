@@ -304,10 +304,27 @@ x:call-action("details")
 ## Functions intentionally not provided
 
 The following categories exist in the upstream function list but are not
-complete here: full XML Schema/type functions and validation, collection
-APIs, random-number-generator, `load-xquery-module`, full duration/timezone
+complete here: full XML Schema/type functions, collection APIs,
+random-number-generator, `load-xquery-module`, full duration/timezone
 arithmetic, and locale/collation-specific sorting. See the
 [compatibility guide](../project/compatibility.md) for what this means for
 upstream test coverage.
+
+## Optional XSD and XSLT modules
+
+`x:validate-xsd($node, $schema)` validates the serialized node against an XSD
+schema supplied inline or as a filesystem path. It returns `true()` when the
+instance has no schema-validation errors and `false()` otherwise. Schema
+compilation or XML parsing errors raise an XPath error. Validation uses
+`xsd-schema` 0.4 with its default XSD 1.0 feature set; XSD 1.1 features and
+schema-aware type annotations/PSVI output are not exposed.
+
+`x:xslt($source-node, $stylesheet)` runs an XSLT transformation using
+`weft-xpath-ir` 0.3 and returns a document node for XML output or a string for
+non-XML output. The stylesheet may be a string literal or a node. This is an
+optional interoperability module: the library documents broad XPath/XQuery
+coverage and incomplete XSLT 3.0 conformance, so arbitrary stylesheets and
+every optional feature are not guaranteed. `fn:transform()` remains separate
+from this Xidel-style helper.
 
 [Back to documentation index](../README.md)

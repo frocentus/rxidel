@@ -349,6 +349,49 @@ pub fn call_builtin(runtime: &mut Runtime, name: &str, args: Vec<Sequence>, ctx:
         "analyze-string" => analyze_string(&args),
         "upper-case" => Ok(vec![Item::String(s_or_ctx(&args, 0, ctx).to_uppercase())]),
         "lower-case" => Ok(vec![Item::String(s_or_ctx(&args, 0, ctx).to_lowercase())]),
+        "characters" => Ok(s_arg(&args, 0)
+            .chars()
+            .map(|character| Item::String(character.to_string()))
+            .collect()),
+        "replicate" => {
+            let input = args.first().cloned().unwrap_or_default();
+            let count = int_arg(&args, 1, 0).max(0) as usize;
+            let mut out = Vec::with_capacity(input.len().saturating_mul(count));
+            for _ in 0..count {
+                out.extend(input.iter().cloned());
+            }
+            Ok(out)
+        }
+        "identity" => Ok(args.first().cloned().unwrap_or_default()),
+        "is-NaN" => Ok(vec![Item::Bool(
+            first(&args, 0)
+                .and_then(|item| item.to_number())
+                .map(f64::is_nan)
+                .unwrap_or(false),
+        )]),
+        "parse-integer" => {
+            let text = s_arg(&args, 0);
+            let radix = int_arg(&args, 1, 10);
+            if !(2..=36).contains(&radix) {
+                return Err(err("FORG0001", "parse-integer radix must be between 2 and 36"));
+            }
+            match i64::from_str_radix(text.trim(), radix as u32) {
+                Ok(value) => Ok(vec![Item::Int(value)]),
+                Err(_) => Ok(Vec::new()),
+            }
+        }
+        "index-where" => {
+            let seq = args.first().cloned().unwrap_or_default();
+            let func = args.get(1).cloned().unwrap_or_default();
+            let mut out = Vec::new();
+            for (index, item) in seq.into_iter().enumerate() {
+                let selected = callback_call(runtime, &func, vec![vec![item]], ctx, "index-where")?;
+                if runtime.effective_boolean(&selected)? {
+                    out.push(Item::Int(index as i64 + 1));
+                }
+            }
+            Ok(out)
+        }
         "concat" => {
             let mut out = String::new();
             for (i, _) in args.iter().enumerate() {
@@ -1317,6 +1360,8 @@ pub fn call_builtin(runtime: &mut Runtime, name: &str, args: Vec<Sequence>, ctx:
         "transform" => transform_builtin(runtime, &args, ctx),
         "replace-nodes" => replace_nodes_builtin(runtime, &args, ctx),
         "request-decode" => request_decode_builtin(&args),
+        "validate-xsd" => xsd_validate_builtin(&args),
+        "xslt" => xslt_builtin(&args),
         "garbage-collect" => Ok(Vec::new()),
         "request" => x_request(runtime, &args, ctx),
         "argc" => Ok(vec![Item::Int(runtime.config.raw_args.len() as i64)]),
@@ -2276,6 +2321,31 @@ fn map_function(local: &str, args: &[Sequence], runtime: &mut Runtime, ctx: &Eva
             }
             Ok(out)
         }
+        "entries" => {
+            let map = singleton_map(args, 0, "map:entries")?;
+            Ok(map
+                .into_iter()
+                .map(|(key, value)| Item::Object(vec![(key, value)]))
+                .collect())
+        }
+        "filter" => {
+            let map = singleton_map(args, 0, "map:filter")?;
+            let func = args.get(1).cloned().unwrap_or_default();
+            let mut out = Vec::new();
+            for (key, value) in map {
+                let keep = callback_call(
+                    runtime,
+                    &func,
+                    vec![vec![Item::String(key.clone())], value.clone()],
+                    ctx,
+                    "map:filter",
+                )?;
+                if runtime.effective_boolean(&keep)? {
+                    out.push((key, value));
+                }
+            }
+            Ok(vec![Item::Object(out)])
+        }
         _ => Err(err("XPST0017", format!("unknown map function map:{}", local))),
     }
 }
@@ -2403,6 +2473,18 @@ fn array_function(local: &str, args: &[Sequence], runtime: &mut Runtime, ctx: &E
                 out.push(result);
             }
             Ok(vec![Item::Array(out)])
+        }
+        "index-where" => {
+            let arr = array_arg(args, 0, "array:index-where")?;
+            let func = args.get(1).cloned().unwrap_or_default();
+            let mut out = Vec::new();
+            for (index, member) in arr.into_iter().enumerate() {
+                let selected = callback_call(runtime, &func, vec![member], ctx, "array:index-where")?;
+                if runtime.effective_boolean(&selected)? {
+                    out.push(Item::Int(index as i64 + 1));
+                }
+            }
+            Ok(out)
         }
         "filter" => {
             let arr = array_arg(args, 0, "array:filter")?;
@@ -3688,6 +3770,60 @@ fn replace_nodes_builtin(runtime: &mut Runtime, args: &[Sequence], ctx: &EvalCtx
         out.extend(transform_item(runtime, &Item::Node(root), &functions, ctx, 0)?);
     }
     Ok(out)
+}
+
+fn xsd_validate_builtin(args: &[Sequence]) -> XResult<Sequence> {
+    use xsd_schema::validation::{
+        drive_quick_xml, CollectingValidationSink, SchemaValidator, ValidationFlags,
+    };
+    use xsd_schema::{load_and_process_schema, SchemaSet};
+
+    let node = first(args, 0)
+        .and_then(|item| item.as_node())
+        .ok_or_else(|| err("XPTY0004", "validate-xsd expects a node as its first argument"))?;
+    let schema_arg = s_arg(args, 1);
+    let schema_text = if schema_arg.trim_start().starts_with('<') {
+        schema_arg
+    } else {
+        fs::read_to_string(schema_arg.trim())
+            .map_err(|error| err("FODC0002", format!("cannot read XSD schema: {}", error)))?
+    };
+    let mut schema_set = SchemaSet::new();
+    load_and_process_schema(schema_text.as_bytes(), "memory.xsd", &mut schema_set, None)
+        .map_err(|error| err("XQST0059", format!("cannot compile XSD schema: {}", error)))?;
+    let validator = SchemaValidator::new(&schema_set, ValidationFlags::default());
+    let mut errors = Vec::new();
+    let mut warnings = Vec::new();
+    let instance = node.outer_xml();
+    let drive_result = {
+        let sink = CollectingValidationSink {
+            errors: &mut errors,
+            warnings: &mut warnings,
+        };
+        let mut runtime = validator.start_run(sink);
+        drive_quick_xml(instance.as_bytes(), &mut runtime, &schema_set)
+    };
+    drive_result
+        .map_err(|error| err("FODC0006", format!("cannot parse XML instance: {}", error)))?;
+    Ok(vec![Item::Bool(errors.is_empty())])
+}
+
+fn xslt_builtin(args: &[Sequence]) -> XResult<Sequence> {
+    let source_node = first(args, 0)
+        .and_then(|item| item.as_node())
+        .ok_or_else(|| err("XPTY0004", "xslt expects a source node"))?;
+    let stylesheet = match first(args, 1).and_then(|item| item.as_node()) {
+        Some(node) => node.outer_xml(),
+        None => s_arg(args, 1),
+    };
+    let source = source_node.outer_xml();
+    let output = weft_xpath_ir::xslt::transform::transform_text(&stylesheet, Some(&source), None)
+        .map_err(|code| err("XTDE0000", format!("XSLT transformation failed: {}", code)))?;
+    if let Ok(document) = crate::dom::parse_xml_document(&output, None, InputFormat::XmlStrict) {
+        Ok(vec![Item::Node(NodeRef::document(document))])
+    } else {
+        Ok(vec![Item::String(output)])
+    }
 }
 
 // ---------------------------------------------------------------------------
