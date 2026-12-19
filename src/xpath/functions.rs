@@ -434,6 +434,8 @@ pub fn call_builtin(runtime: &mut Runtime, name: &str, args: Vec<Sequence>, ctx:
             Ok(vec![rng_map(state, 0)])
         }
         "load-xquery-module" => load_xquery_module_builtin(runtime, &args),
+        "collection" => collection_builtin(&args, false),
+        "uri-collection" => collection_builtin(&args, true),
         "index-where" => {
             let seq = args.first().cloned().unwrap_or_default();
             let func = args.get(1).cloned().unwrap_or_default();
@@ -4061,6 +4063,74 @@ fn load_xquery_module_builtin(runtime: &mut Runtime, args: &[Sequence]) -> XResu
         ("functions".to_string(), vec![Item::Object(functions)]),
         ("variables".to_string(), vec![Item::Object(variables)]),
     ])])
+}
+
+fn collection_builtin(args: &[Sequence], uris_only: bool) -> XResult<Sequence> {
+    let uri = s_arg(args, 0);
+    if uri.is_empty() {
+        return Err(err("FODC0002", "no default collection is configured"));
+    }
+    let windows_drive_path = uri.len() >= 3
+        && uri.as_bytes()[1] == b':'
+        && matches!(uri.as_bytes()[2], b'/' | b'\\');
+    let path = if windows_drive_path {
+        PathBuf::from(&uri)
+    } else if let Ok(url) = url::Url::parse(&uri) {
+        url.to_file_path()
+            .map_err(|_| err("FODC0002", format!("unsupported collection URI `{}`", uri)))?
+    } else {
+        PathBuf::from(&uri)
+    };
+    let path = if path.is_absolute() {
+        path
+    } else {
+        std::env::current_dir()
+            .map_err(|error| err("FODC0002", error.to_string()))?
+            .join(path)
+    };
+    let mut files = Vec::new();
+    if path.is_dir() {
+        let entries = fs::read_dir(&path)
+            .map_err(|error| err("FODC0002", format!("cannot read collection directory: {}", error)))?;
+        for entry in entries {
+            let entry = entry.map_err(|error| err("FODC0002", error.to_string()))?;
+            let candidate = entry.path();
+            if candidate.is_file()
+                && candidate
+                    .extension()
+                    .and_then(|extension| extension.to_str())
+                    .map(|extension| matches!(extension.to_ascii_lowercase().as_str(), "xml" | "xhtml" | "html"))
+                    .unwrap_or(false)
+            {
+                files.push(candidate);
+            }
+        }
+        files.sort();
+    } else if path.is_file() {
+        files.push(path);
+    } else {
+        return Err(err("FODC0002", format!("collection does not exist: `{}`", uri)));
+    }
+    if uris_only {
+        return files
+            .into_iter()
+            .map(|file| {
+                url::Url::from_file_path(&file)
+                    .map(|url| Item::String(url.to_string()))
+                    .map_err(|_| err("FODC0002", "cannot form collection URI"))
+            })
+            .collect();
+    }
+    let mut documents = Vec::new();
+    for file in files {
+        let content = fs::read_to_string(&file)
+            .map_err(|error| err("FODC0002", format!("cannot read collection member: {}", error)))?;
+        let file_url = url::Url::from_file_path(&file).ok().map(|url| url.to_string());
+        let document = crate::dom::parse_xml_document(&content, file_url, InputFormat::Xml)
+            .map_err(|error| err("FODC0002", format!("cannot parse collection member: {}", error)))?;
+        documents.push(Item::Node(NodeRef::document(document)));
+    }
+    Ok(documents)
 }
 
 fn rng_seed(text: &str) -> u64 {

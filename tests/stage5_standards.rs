@@ -238,3 +238,21 @@ fn load_xquery_module_returns_variables_and_function_items() {
     assert!(output.status.success(), "stderr: {}", String::from_utf8_lossy(&output.stderr));
     assert_eq!(String::from_utf8_lossy(&output.stdout), "20\n42\n");
 }
+
+#[test]
+fn local_collection_apis_return_documents_and_file_uris() {
+    let directory = std::env::temp_dir().join(format!("rxidel-collection-{}", std::process::id()));
+    std::fs::create_dir_all(&directory).expect("create collection directory");
+    std::fs::write(directory.join("a.xml"), "<a><n>1</n></a>").expect("write first member");
+    std::fs::write(directory.join("b.xml"), "<b><n>2</n></b>").expect("write second member");
+    std::fs::write(directory.join("ignored.txt"), "not XML").expect("write ignored member");
+    let path = directory.to_string_lossy().replace('\\', "/");
+    let query = format!(
+        r#"let $dir := "{}" return (count(collection($dir)), count(uri-collection($dir)), count(collection(uri-collection($dir)[1])))"#,
+        path.replace('"', "\"\"")
+    );
+    let output = run_xquery(&query);
+    let _ = std::fs::remove_dir_all(&directory);
+    assert!(output.status.success(), "stderr: {}", String::from_utf8_lossy(&output.stderr));
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "2\n2\n1\n");
+}

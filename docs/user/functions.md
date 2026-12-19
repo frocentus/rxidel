@@ -312,10 +312,16 @@ x:call-action("details")
 ## Functions intentionally not provided
 
 The following categories exist in the upstream function list but are not
-complete here: full XML Schema/type functions, collection APIs,
-full duration/timezone arithmetic, and locale/collation-specific sorting. See the
+complete here: full XML Schema/type functions, full duration/timezone
+arithmetic, and locale/collation-specific sorting. See the
 [compatibility guide](../project/compatibility.md) for what this means for
 upstream test coverage.
+
+`collection($uri)` and `uri-collection($uri)` use a local filesystem model:
+the URI may name a single XML/XHTML/HTML file or a directory of such files.
+`collection()` returns parsed document nodes in sorted filename order;
+`uri-collection()` returns the corresponding `file:` URIs. There is no default
+collection and HTTP collection URIs are not implemented.
 
 `load-xquery-module($uri, $options?)` loads an XQuery library module from
 `location-hints` or the configured module paths. It returns a map with
