@@ -313,10 +313,17 @@ x:call-action("details")
 
 The following categories exist in the upstream function list but are not
 complete here: full XML Schema/type functions, collection APIs,
-`load-xquery-module`, full duration/timezone
-arithmetic, and locale/collation-specific sorting. See the
+full duration/timezone arithmetic, and locale/collation-specific sorting. See the
 [compatibility guide](../project/compatibility.md) for what this means for
 upstream test coverage.
+
+`load-xquery-module($uri, $options?)` loads an XQuery library module from
+`location-hints` or the configured module paths. It returns a map with
+`functions` and `variables`. Functions are grouped by their declared
+`prefix:local` name and arity string and are callable function items. Because
+rxidel's map keys are strings, these keys are not typed `xs:QName` values as in
+the strict W3C signature; modules using a declared namespace prefix are
+supported.
 
 ## Optional XSD and XSLT modules
 

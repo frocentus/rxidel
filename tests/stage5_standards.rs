@@ -215,3 +215,26 @@ fn transform_options_and_standard_transform_function() {
         "<out>2</out>\n",
     );
 }
+
+#[test]
+fn load_xquery_module_returns_variables_and_function_items() {
+    let directory = std::env::temp_dir().join(format!("rxidel-load-module-{}", std::process::id()));
+    std::fs::create_dir_all(&directory).expect("create module temp directory");
+    let module_path = directory.join("math.xqm");
+    std::fs::write(
+        &module_path,
+        "module namespace math = \"urn:rxidel:test-module\";\n\
+         declare variable $math:base := 20;\n\
+         declare function math:add($a, $b) { $a + $b };\n",
+    )
+    .expect("write test module");
+    let path = module_path.to_string_lossy().replace('\\', "/");
+    let query = format!(
+        r#"let $m := load-xquery-module("urn:rxidel:test-module", map{{"location-hints": ("{}")}}) return (map:get($m?variables,"math:base"), let $add := map:get(map:get($m?functions,"math:add"),"2") return $add(19,23))"#,
+        path.replace('"', "\"\"")
+    );
+    let output = run_xquery(&query);
+    let _ = std::fs::remove_dir_all(&directory);
+    assert!(output.status.success(), "stderr: {}", String::from_utf8_lossy(&output.stderr));
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "20\n42\n");
+}

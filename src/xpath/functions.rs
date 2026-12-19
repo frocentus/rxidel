@@ -433,6 +433,7 @@ pub fn call_builtin(runtime: &mut Runtime, name: &str, args: Vec<Sequence>, ctx:
             };
             Ok(vec![rng_map(state, 0)])
         }
+        "load-xquery-module" => load_xquery_module_builtin(runtime, &args),
         "index-where" => {
             let seq = args.first().cloned().unwrap_or_default();
             let func = args.get(1).cloned().unwrap_or_default();
@@ -3985,6 +3986,80 @@ fn standard_transform_builtin(args: &[Sequence]) -> XResult<Sequence> {
     Ok(vec![Item::Object(vec![
         ("output".to_string(), vec![result]),
         ("messages".to_string(), Vec::new()),
+    ])])
+}
+
+fn load_xquery_module_builtin(runtime: &mut Runtime, args: &[Sequence]) -> XResult<Sequence> {
+    let module_uri = s_arg(args, 0);
+    if module_uri.is_empty() {
+        return Err(err("XQST0059", "load-xquery-module needs a module URI"));
+    }
+    let options = first(args, 1).and_then(|item| match item.untyped() {
+        Item::Object(properties) => Some(properties),
+        _ => None,
+    });
+    let mut locations: Vec<String> = options
+        .and_then(|properties| object_get(properties, "location-hints"))
+        .map(|hints| hints.iter().map(Item::string_value).collect())
+        .unwrap_or_default();
+    if locations.is_empty() {
+        locations.push(module_uri.clone());
+    }
+    let mut loaded_path = None;
+    for location in &locations {
+        if let Some(path) = crate::runtime::resolve_module_path(runtime, location, None) {
+            loaded_path = Some(path);
+            break;
+        }
+    }
+    let path = loaded_path.ok_or_else(|| {
+        err(
+            "XQST0059",
+            format!("cannot locate XQuery module `{}`", module_uri),
+        )
+    })?;
+    crate::runtime::load_module_file(runtime, &path, None)
+        .map_err(|message| err("XQST0059", message))?;
+    let prefix = runtime
+        .namespace_imports
+        .get(&module_uri)
+        .cloned()
+        .ok_or_else(|| {
+            err(
+                "XQST0059",
+                format!("loaded module does not declare namespace `{}`", module_uri),
+            )
+        })?;
+    let prefix_with_colon = format!("{}:", prefix);
+    let functions: Vec<(String, Sequence)> = runtime
+        .functions
+        .iter()
+        .filter(|(name, _)| name.starts_with(&prefix_with_colon) && !name.starts_with("local:"))
+        .map(|(name, declaration)| {
+            let arity = declaration
+                .params
+                .iter()
+                .filter(|parameter| parameter.default.is_none())
+                .count();
+            let function = Item::Function(std::rc::Rc::new(FunctionValue::named(name, arity)));
+            (
+                name.clone(),
+                vec![Item::Object(vec![(
+                    arity.to_string(),
+                    vec![function],
+                )])],
+            )
+        })
+        .collect();
+    let variables: Vec<(String, Sequence)> = runtime
+        .globals
+        .iter()
+        .filter(|(name, _)| name.starts_with(&prefix_with_colon))
+        .map(|(name, value)| (name.clone(), value.clone()))
+        .collect();
+    Ok(vec![Item::Object(vec![
+        ("functions".to_string(), vec![Item::Object(functions)]),
+        ("variables".to_string(), vec![Item::Object(variables)]),
     ])])
 }
 
