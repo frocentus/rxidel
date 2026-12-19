@@ -138,6 +138,9 @@ pub struct Runtime {
     pub current_template_base: Option<String>,
     pub query_base_dir: Option<String>,
     pub stdin_read_buffer: Option<String>,
+    /// Ordering maps captured by `<t:siblings-header>` during the current
+    /// pattern match and consumed by `<t:siblings>`.
+    pub pattern_sibling_orders: HashMap<String, Vec<usize>>,
 }
 
 impl Runtime {
@@ -163,6 +166,7 @@ impl Runtime {
             current_template_base: None,
             query_base_dir: None,
             stdin_read_buffer,
+            pattern_sibling_orders: HashMap::new(),
         };
         // Command line / environment variables.
         let cli_vars = rt.config.cli_variables.clone();

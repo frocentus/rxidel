@@ -321,6 +321,77 @@ fn pattern_short_read_match_text_and_element_commands() {
 }
 
 #[test]
+fn pattern_switch_else_and_custom_template_namespace() {
+    let switch_input = "<div><i>one</i></div>";
+    let switch_pattern = "<t:switch><b>{x:=.}</b><i>{x:=.}</i></t:switch>";
+    assert_stdout(
+        &run_with_stdin(&["-e", switch_pattern], Some(switch_input)),
+        "x := one\n",
+    );
+    assert_stdout(
+        &run_with_stdin(
+            &["-e", "<t:switch-prioritized><b>{x:=.}</b><i>{x:=.}</i></t:switch-prioritized>"],
+            Some("<div><i>one</i><b>two</b></div>"),
+        ),
+        "x := two\n",
+    );
+    assert_stdout(
+        &run_with_stdin(
+            &[
+                "-e",
+                r#"<t:if test="true()"><b>{x:=.}</b></t:if><t:else><i>{x:=.}</i></t:else>"#,
+            ],
+            Some("<div><b>B</b><i>I</i></div>"),
+        ),
+        "x := B\n",
+    );
+    assert_stdout(
+        &run_with_stdin(
+            &[
+                "-e",
+                r#"<div xmlns:foo="http://www.benibela.de/2011/templateparser"><foo:switch><b>{x:=.}</b><i>{x:=.}</i></foo:switch></div>"#,
+            ],
+            Some(switch_input),
+        ),
+        "x := one\n",
+    );
+}
+
+#[test]
+fn pattern_meta_policies_and_siblings_reorder() {
+    let text_pattern = r#"<t:meta text-matching="eq"/><p>hello world<t:s>x:=.</t:s></p>"#;
+    assert_failure(&run_with_stdin(
+        &["-e", text_pattern],
+        Some("<p>hello world again</p>"),
+    ));
+    assert_stdout(
+        &run_with_stdin(
+            &[
+                "-e",
+                r#"<t:meta text-matching="ends-with"/><p>again<t:s>x:=.</t:s></p>"#,
+            ],
+            Some("<p>hello world again</p>"),
+        ),
+        "x := hello world again\n",
+    );
+
+    let table = "<table><thead><tr><th>Age</th><th>Name</th></tr></thead>"
+        .to_string()
+        + "<tbody><tr><td>30</td><td>Alice</td></tr><tr><td>40</td><td>Bob</td></tr></tbody></table>";
+    for prefix in ["t", "template"] {
+        let pattern = format!(
+            "<table><thead><tr><{0}:siblings-header><th>Name</th><th>Age</th></{0}:siblings-header></tr></thead>\
+             <tbody><tr><{0}:siblings><td>{{name:=.}}</td><td>{{age:=.}}</td></{0}:siblings></tr>*</tbody></table>",
+            prefix
+        );
+        assert_stdout(
+            &run_with_stdin(&["-e", &pattern], Some(&table)),
+            "age := 30\nname := Alice\nage := 40\nname := Bob\n",
+        );
+    }
+}
+
+#[test]
 fn multipage_variables_loops_include_and_json_page() {
     let dir = tmp_dir("multipage");
     let included = dir.join("included.xml");

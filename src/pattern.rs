@@ -22,11 +22,40 @@ pub struct Pattern {
 pub enum PatNode {
     Element(PatElement),
     Marker { expr: Expr },
-    Text { parts: Vec<PatTextPart> },
+    Text { parts: Vec<PatTextPart>, policy: TextPolicy },
     If { test: Expr, children: Vec<PatNode> },
+    Else { test: Option<Expr>, children: Vec<PatNode> },
+    Switch { children: Vec<PatNode>, prioritized: bool },
+    SiblingsHeader { id: String, children: Vec<PatNode> },
+    SiblingsReplay { id: String, children: Vec<PatNode> },
     Loop { children: Vec<PatNode>, min: usize, max: Option<usize> },
     Read { expr: Expr },
     MatchText(TextMatchSpec),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TextPolicyMode {
+    /// The historical rxidel behaviour: find the static fragments in order.
+    Substring,
+    Eq,
+    StartsWith,
+    EndsWith,
+    Contains,
+}
+
+#[derive(Clone, Debug)]
+pub struct TextPolicy {
+    pub mode: TextPolicyMode,
+    pub case_sensitive: bool,
+}
+
+impl Default for TextPolicy {
+    fn default() -> Self {
+        TextPolicy {
+            mode: TextPolicyMode::Substring,
+            case_sensitive: false,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -123,7 +152,14 @@ impl PatternOutcome {
 // ---------------------------------------------------------------------------
 
 pub fn parse_pattern(src: &str) -> Result<Pattern, String> {
-    let mut p = PatternParser { s: src, pos: 0 };
+    let mut p = PatternParser {
+        s: src,
+        pos: 0,
+        template_prefixes: vec!["t".into(), "template".into()],
+        text_policy: TextPolicy::default(),
+        sibling_counter: 0,
+        last_sibling_id: None,
+    };
     let units = p.parse_nodes(None)?;
     p.skip_ws();
     if p.pos < p.s.len() {
@@ -138,6 +174,23 @@ pub fn parse_pattern(src: &str) -> Result<Pattern, String> {
 struct PatternParser<'a> {
     s: &'a str,
     pos: usize,
+    template_prefixes: Vec<String>,
+    text_policy: TextPolicy,
+    sibling_counter: usize,
+    last_sibling_id: Option<String>,
+}
+
+fn template_local_name<'a>(name: &'a str, prefixes: &[String]) -> Option<&'a str> {
+    let (prefix, local) = name.split_once(':')?;
+    prefixes
+        .iter()
+        .any(|candidate| candidate.eq_ignore_ascii_case(prefix))
+        .then_some(local)
+}
+
+fn parse_bool_attr(value: &str) -> bool {
+    let normalized = value.trim().to_ascii_lowercase();
+    !matches!(normalized.as_str(), "false" | "0" | "no" | "off")
 }
 
 impl<'a> PatternParser<'a> {
@@ -309,34 +362,108 @@ impl<'a> PatternParser<'a> {
                 | "param" | "source" | "track" | "wbr"
         );
 
+        // Register namespace-based template prefixes and keep xmlns
+        // declarations out of the normal attribute matching constraints.
+        let mut declared_prefixes = Vec::new();
+        let mut attr_index = 0;
+        while attr_index < raw_attrs.len() {
+            if let Some(prefix) = raw_attrs[attr_index].0.strip_prefix("xmlns:") {
+                if raw_attrs[attr_index].1.trim()
+                    == "http://www.benibela.de/2011/templateparser"
+                {
+                    declared_prefixes.push(prefix.to_string());
+                }
+                raw_attrs.remove(attr_index);
+            } else {
+                attr_index += 1;
+            }
+        }
+        for prefix in declared_prefixes {
+            if !self
+                .template_prefixes
+                .iter()
+                .any(|existing| existing.eq_ignore_ascii_case(&prefix))
+            {
+                self.template_prefixes.push(prefix);
+            }
+        }
+
         // Special Xidel template tags.
         let mut pattern_name = name.clone();
-        if name.starts_with("t:") {
-            let local = &name[2..];
+        if let Some(local) = template_local_name(&name, &self.template_prefixes).map(str::to_string)
+        {
             if local == "element" {
                 // t:element matches any element name but keeps attributes,
                 // conditions and children.
                 pattern_name = "*".to_string();
             } else {
-                if local == "meta" {
+                if local == "meta" || local == "meta-attribute" {
+                    if local == "meta" {
+                        for (aname, avalue) in &raw_attrs {
+                            match aname.to_ascii_lowercase().as_str() {
+                                "text-matching" | "default-text-matching" => {
+                                    let value = decode_entities(avalue).trim().to_ascii_lowercase();
+                                    self.text_policy.mode = match value.as_str() {
+                                        "eq" | "exact" | "equals" => TextPolicyMode::Eq,
+                                        "starts-with" | "starts" => TextPolicyMode::StartsWith,
+                                        "ends-with" | "ends" => TextPolicyMode::EndsWith,
+                                        "contains" => TextPolicyMode::Contains,
+                                        _ => TextPolicyMode::Substring,
+                                    };
+                                }
+                                "text-case-sensitive" | "default-case-sensitive" => {
+                                    self.text_policy.case_sensitive =
+                                        parse_bool_attr(&decode_entities(avalue));
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
                     if !self_closing && !is_void {
                         let _ = self.parse_nodes(Some(&name))?;
                     }
                     return Ok(None);
                 }
-                if local == "if" {
-                    let test_raw = raw_attrs
-                        .iter()
-                        .find(|(k, _)| k == "test")
-                        .map(|(_, v)| v.clone())
-                        .unwrap_or_else(|| "true()".into());
-                    let test = parse_expr_source(&test_raw)?;
+                if local == "switch" || local == "switch-prioritized" {
+                    let mut prioritized = local == "switch-prioritized";
+                    for (aname, avalue) in &raw_attrs {
+                        if aname.eq_ignore_ascii_case("prioritized") {
+                            prioritized = parse_bool_attr(avalue);
+                        }
+                    }
                     let children = if self_closing {
                         Vec::new()
                     } else {
                         self.parse_nodes(Some(&name))?
                     };
-                    return Ok(Some(PatNode::If { test, children }));
+                    return Ok(Some(PatNode::Switch {
+                        children,
+                        prioritized,
+                    }));
+                }
+                if local == "if" || local == "else" {
+                    let test_raw = raw_attrs
+                        .iter()
+                        .find(|(k, _)| k.eq_ignore_ascii_case("test"))
+                        .map(|(_, v)| decode_entities(v));
+                    let test = match test_raw {
+                        Some(raw) => Some(parse_expr_source(&raw)?),
+                        None if local == "if" => Some(parse_expr_source("true()")?),
+                        None => None,
+                    };
+                    let children = if self_closing {
+                        Vec::new()
+                    } else {
+                        self.parse_nodes(Some(&name))?
+                    };
+                    return Ok(Some(if local == "if" {
+                        PatNode::If {
+                            test: test.unwrap_or_else(|| parse_expr_source("true()").unwrap()),
+                            children,
+                        }
+                    } else {
+                        PatNode::Else { test, children }
+                    }));
                 }
                 if local == "s" {
                     if self_closing {
@@ -358,14 +485,7 @@ impl<'a> PatternParser<'a> {
                             "eq" | "is" => spec.eq = Some(value),
                             "matches" | "regex" => spec.matches = Some(value),
                             "list-contains" => spec.list_contains = Some(value),
-                            "case-sensitive" => {
-                                let lower = value.trim().to_ascii_lowercase();
-                                spec.case_sensitive = lower.is_empty()
-                                    || matches!(
-                                        lower.as_str(),
-                                        "true" | "1" | "yes" | "sensitive" | "case-sensitive"
-                                    );
-                            }
+                            "case-sensitive" => spec.case_sensitive = parse_bool_attr(&value),
                             "condition" => {
                                 spec.condition = Some(parse_expr_source(&value)?);
                             }
@@ -380,13 +500,13 @@ impl<'a> PatternParser<'a> {
                 if local == "read" {
                     let var = raw_attrs
                         .iter()
-                        .find(|(k, _)| k == "var")
+                        .find(|(k, _)| k.eq_ignore_ascii_case("var"))
                         .map(|(_, v)| v.trim().to_string())
                         .filter(|v| !v.is_empty())
                         .unwrap_or_else(|| "_result".into());
                     let source_raw = raw_attrs
                         .iter()
-                        .find(|(k, _)| k == "source")
+                        .find(|(k, _)| k.eq_ignore_ascii_case("source"))
                         .map(|(_, v)| decode_entities(v))
                         .ok_or_else(|| "<t:read> is missing its `source` attribute".to_string())?;
                     let source = parse_expr_source(&source_raw)?;
@@ -404,12 +524,12 @@ impl<'a> PatternParser<'a> {
                 if local == "loop" {
                     let min = raw_attrs
                         .iter()
-                        .find(|(k, _)| k == "min")
+                        .find(|(k, _)| k.eq_ignore_ascii_case("min"))
                         .and_then(|(_, v)| v.trim().parse::<usize>().ok())
                         .unwrap_or(0);
                     let max = raw_attrs
                         .iter()
-                        .find(|(k, _)| k == "max")
+                        .find(|(k, _)| k.eq_ignore_ascii_case("max"))
                         .map(|(_, v)| v.trim().parse::<usize>().ok())
                         .unwrap_or(None);
                     let children = if self_closing {
@@ -419,7 +539,36 @@ impl<'a> PatternParser<'a> {
                     };
                     return Ok(Some(PatNode::Loop { children, min, max }));
                 }
-                // Unknown template control tags are transparent wrappers.
+                if local == "siblings-header" || local == "siblings" {
+                    let explicit_id = raw_attrs
+                        .iter()
+                        .find(|(k, _)| k.eq_ignore_ascii_case("id"))
+                        .map(|(_, v)| v.clone())
+                        .filter(|v| !v.is_empty());
+                    let id = if local == "siblings-header" {
+                        let id = explicit_id.unwrap_or_else(|| {
+                            self.sibling_counter += 1;
+                            format!("__siblings_{}", self.sibling_counter)
+                        });
+                        self.last_sibling_id = Some(id.clone());
+                        id
+                    } else {
+                        explicit_id
+                            .or_else(|| self.last_sibling_id.clone())
+                            .unwrap_or_else(|| "default".into())
+                    };
+                    let children = if self_closing {
+                        Vec::new()
+                    } else {
+                        self.parse_nodes(Some(&name))?
+                    };
+                    return Ok(Some(if local == "siblings-header" {
+                        PatNode::SiblingsHeader { id, children }
+                    } else {
+                        PatNode::SiblingsReplay { id, children }
+                    }));
+                }
+                // Unknown template control tags are optional wrappers.
                 let children = if self_closing {
                     Vec::new()
                 } else {
@@ -437,10 +586,9 @@ impl<'a> PatternParser<'a> {
         let mut condition = None;
         let mut attrs = Vec::new();
         for (aname, avalue) in &raw_attrs {
-            if aname.starts_with("t:") {
-                let local = &aname[2..];
+            if let Some(local) = template_local_name(aname, &self.template_prefixes) {
                 if local == "optional" {
-                    optional = avalue != "false";
+                    optional = parse_bool_attr(avalue);
                 } else if local == "condition" {
                     condition = Some(parse_expr_source(avalue)?);
                 }
@@ -585,7 +733,10 @@ impl<'a> PatternParser<'a> {
             if cleaned.is_empty() {
                 Ok(Vec::new())
             } else {
-                Ok(vec![PatNode::Text { parts: cleaned }])
+                Ok(vec![PatNode::Text {
+                    parts: cleaned,
+                    policy: self.text_policy.clone(),
+                }])
             }
         } else {
             // Only whitespace and standalone markers: markers become zero-width
@@ -1081,6 +1232,204 @@ fn text_parts_match_ci(parts: &[PatTextPart], hay_lower: &str) -> bool {
     true
 }
 
+fn text_parts_match_policy(parts: &[PatTextPart], text: &str, policy: &TextPolicy) -> bool {
+    if policy.mode == TextPolicyMode::Substring {
+        return text_parts_match(parts, text);
+    }
+    let hay = collapse_ws(text);
+    let pattern = collapse_ws(
+        &parts
+            .iter()
+            .filter_map(|part| match part {
+                PatTextPart::Static(value) => Some(value.as_str()),
+                PatTextPart::Marker(_) => None,
+            })
+            .collect::<String>(),
+    );
+    let (hay, pattern) = if policy.case_sensitive {
+        (hay, pattern)
+    } else {
+        (hay.to_lowercase(), pattern.to_lowercase())
+    };
+    match policy.mode {
+        TextPolicyMode::Substring => unreachable!(),
+        TextPolicyMode::Eq => hay == pattern,
+        TextPolicyMode::StartsWith => hay.starts_with(&pattern),
+        TextPolicyMode::EndsWith => hay.ends_with(&pattern),
+        TextPolicyMode::Contains => hay.contains(&pattern),
+    }
+}
+
+fn switch_branch_units<'a>(
+    runtime: &mut Runtime,
+    branch: &'a PatNode,
+    enclosing: &NodeRef,
+    ctx: &EvalCtx,
+) -> Result<Option<&'a [PatNode]>, XError> {
+    match branch {
+        PatNode::If { test, children } => {
+            if eval_condition(runtime, test, enclosing, ctx)? {
+                Ok(Some(children))
+            } else {
+                Ok(None)
+            }
+        }
+        PatNode::Else { test, children } => {
+            let take = match test {
+                Some(test) => eval_condition(runtime, test, enclosing, ctx)?,
+                None => true,
+            };
+            Ok(take.then_some(children))
+        }
+        _ => Ok(Some(std::slice::from_ref(branch))),
+    }
+}
+
+fn match_switch(
+    runtime: &mut Runtime,
+    children: &[PatNode],
+    prioritized: bool,
+    enclosing: &NodeRef,
+    cands: &[NodeRef],
+    pos: usize,
+    ctx: &EvalCtx,
+) -> Result<Option<(usize, Vec<MarkerPlan>)>, XError> {
+    if prioritized {
+        // Pick the first pattern alternative that has any match.
+        for branch in children {
+            let Some(units) = switch_branch_units(runtime, branch, enclosing, ctx)? else {
+                continue;
+            };
+            if let Some(found) = match_units(runtime, units, enclosing, cands, pos, ctx)? {
+                return Ok(Some(found));
+            }
+        }
+    } else {
+        // Pick whichever alternative occurs earliest in the input.
+        for idx in pos..cands.len() {
+            let one_candidate = &cands[idx..idx + 1];
+            for branch in children {
+                let Some(units) = switch_branch_units(runtime, branch, enclosing, ctx)? else {
+                    continue;
+                };
+                if let Some((_relative, branch_plans)) =
+                    match_units(runtime, units, enclosing, one_candidate, 0, ctx)?
+                {
+                    let next = skip_subtree(cands, idx, &cands[idx]);
+                    return Ok(Some((next, branch_plans)));
+                }
+            }
+        }
+    }
+    Ok(None)
+}
+
+fn direct_element_children(node: &NodeRef) -> Vec<NodeRef> {
+    node.children()
+        .into_iter()
+        .filter(|child| child.is_element())
+        .collect()
+}
+
+fn match_siblings_header(
+    runtime: &mut Runtime,
+    id: &str,
+    children: &[PatNode],
+    enclosing: &NodeRef,
+    cands: &[NodeRef],
+    ctx: &EvalCtx,
+) -> Result<Option<(usize, Vec<MarkerPlan>)>, XError> {
+    let siblings = direct_element_children(enclosing);
+    let mut used = std::collections::HashSet::new();
+    let mut order = Vec::new();
+    let mut plans = Vec::new();
+    for child in children {
+        let PatNode::Element(element) = child else {
+            return Ok(None);
+        };
+        let mut found = None;
+        for (idx, candidate) in siblings.iter().enumerate() {
+            if used.contains(&idx) {
+                continue;
+            }
+            if let Some(child_plans) = match_element(runtime, element, candidate, ctx)? {
+                found = Some((idx, child_plans));
+                break;
+            }
+        }
+        let Some((idx, child_plans)) = found else {
+            return Ok(None);
+        };
+        used.insert(idx);
+        order.push(idx);
+        plans.extend(child_plans);
+    }
+    runtime.pattern_sibling_orders.insert(id.to_string(), order);
+    Ok(Some((cands.len(), plans)))
+}
+
+fn match_siblings_replay(
+    runtime: &mut Runtime,
+    id: &str,
+    children: &[PatNode],
+    enclosing: &NodeRef,
+    cands: &[NodeRef],
+    ctx: &EvalCtx,
+) -> Result<Option<(usize, Vec<MarkerPlan>)>, XError> {
+    let siblings = direct_element_children(enclosing);
+    let ordered: Vec<(usize, NodeRef)> = match runtime.pattern_sibling_orders.get(id).cloned() {
+        Some(order) => order
+            .into_iter()
+            .filter_map(|idx| siblings.get(idx).cloned().map(|node| (idx, node)))
+            .collect(),
+        None => siblings
+            .into_iter()
+            .enumerate()
+            .map(|(idx, node)| (idx, node))
+            .collect(),
+    };
+    if children
+        .iter()
+        .all(|child| matches!(child, PatNode::Element(_)))
+    {
+        let mut used = std::collections::HashSet::new();
+        let mut matched: Vec<(usize, Vec<MarkerPlan>)> = Vec::new();
+        for child in children {
+            let PatNode::Element(element) = child else {
+                unreachable!();
+            };
+            let mut found = None;
+            for (ordered_idx, (original_idx, candidate)) in ordered.iter().enumerate() {
+                if used.contains(&ordered_idx) {
+                    continue;
+                }
+                if let Some(child_plans) = match_element(runtime, element, candidate, ctx)? {
+                    found = Some((ordered_idx, *original_idx, child_plans));
+                    break;
+                }
+            }
+            let Some((ordered_idx, original_idx, child_plans)) = found else {
+                return Ok(None);
+            };
+            used.insert(ordered_idx);
+            matched.push((original_idx, child_plans));
+        }
+        // Xidel exposes replayed variables in original document (column)
+        // order, not in the order in which the replay pattern named them.
+        matched.sort_by_key(|(original_idx, _)| *original_idx);
+        let mut plans = Vec::new();
+        for (_, child_plans) in matched {
+            plans.extend(child_plans);
+        }
+        return Ok(Some((cands.len(), plans)));
+    }
+    let ordered: Vec<NodeRef> = ordered.into_iter().map(|(_, node)| node).collect();
+    let Some((_pos, plans)) = match_units(runtime, children, enclosing, &ordered, 0, ctx)? else {
+        return Ok(None);
+    };
+    Ok(Some((cands.len(), plans)))
+}
+
 /// Greedy sequence matcher.  Returns the next candidate position and all
 /// marker plans in template order.
 fn match_units(
@@ -1092,7 +1441,11 @@ fn match_units(
     ctx: &EvalCtx,
 ) -> Result<Option<(usize, Vec<MarkerPlan>)>, XError> {
     let mut plans: Vec<MarkerPlan> = Vec::new();
+    let mut previous_if_taken: Option<bool> = None;
     for unit in units {
+        if !matches!(unit, PatNode::If { .. } | PatNode::Else { .. }) {
+            previous_if_taken = None;
+        }
         match unit {
             PatNode::Marker { expr } => {
                 plans.push(MarkerPlan {
@@ -1113,10 +1466,12 @@ fn match_units(
                     return Ok(None);
                 }
             }
-            PatNode::Text { parts } => {
+            PatNode::Text { parts, policy } => {
                 let mut found = None;
                 for (idx, cand) in cands.iter().enumerate().skip(pos) {
-                    if cand.is_text() && text_parts_match(parts, &cand.node().value) {
+                    if cand.is_text()
+                        && text_parts_match_policy(parts, &cand.node().value, policy)
+                    {
                         found = Some(idx);
                         break;
                     }
@@ -1136,7 +1491,9 @@ fn match_units(
                 pos = idx + 1;
             }
             PatNode::If { test, children } => {
-                if eval_condition(runtime, test, enclosing, ctx)? {
+                let taken = eval_condition(runtime, test, enclosing, ctx)?;
+                previous_if_taken = Some(taken);
+                if taken {
                     match match_units(runtime, children, enclosing, cands, pos, ctx)? {
                         Some((new_pos, child_plans)) => {
                             plans.extend(child_plans);
@@ -1144,6 +1501,64 @@ fn match_units(
                         }
                         None => return Ok(None),
                     }
+                }
+            }
+            PatNode::Else { test, children } => {
+                if previous_if_taken == Some(true) {
+                    continue;
+                }
+                if previous_if_taken != Some(false) {
+                    continue;
+                }
+                let take = match test {
+                    Some(test) => eval_condition(runtime, test, enclosing, ctx)?,
+                    None => true,
+                };
+                if take {
+                    match match_units(runtime, children, enclosing, cands, pos, ctx)? {
+                        Some((new_pos, child_plans)) => {
+                            plans.extend(child_plans);
+                            pos = new_pos;
+                            previous_if_taken = Some(true);
+                        }
+                        None => return Ok(None),
+                    }
+                }
+            }
+            PatNode::Switch {
+                children,
+                prioritized,
+            } => match match_switch(
+                runtime,
+                children,
+                *prioritized,
+                enclosing,
+                cands,
+                pos,
+                ctx,
+            )? {
+                Some((new_pos, child_plans)) => {
+                    plans.extend(child_plans);
+                    pos = new_pos;
+                }
+                None => return Ok(None),
+            },
+            PatNode::SiblingsHeader { id, children } => {
+                match match_siblings_header(runtime, id, children, enclosing, cands, ctx)? {
+                    Some((new_pos, child_plans)) => {
+                        plans.extend(child_plans);
+                        pos = new_pos;
+                    }
+                    None => return Ok(None),
+                }
+            }
+            PatNode::SiblingsReplay { id, children } => {
+                match match_siblings_replay(runtime, id, children, enclosing, cands, ctx)? {
+                    Some((new_pos, child_plans)) => {
+                        plans.extend(child_plans);
+                        pos = new_pos;
+                    }
+                    None => return Ok(None),
                 }
             }
             PatNode::Loop { children, min, max } => {
@@ -1263,6 +1678,7 @@ pub fn run_pattern(
     node: &NodeRef,
     ctx: &EvalCtx,
 ) -> Result<PatternOutcome, XError> {
+    runtime.pattern_sibling_orders.clear();
     let include_self = node.is_element();
     let cands = candidates_for(node, include_self);
     let outcome = match match_units(runtime, &pattern.units, node, &cands, 0, ctx)? {
