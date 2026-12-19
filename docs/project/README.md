@@ -11,6 +11,7 @@ how the Rust implementation is structured and how compatibility is measured.
 | [Architecture](architecture.md) | Module responsibilities, CLI/program model, page-centric execution, DOM/value model, query/CSS/pattern/multipage engines and output pipeline |
 | [Compatibility](compatibility.md) | Measurement method, compatibility matrix, known gaps, behavioral differences and inert compatibility options |
 | [Testing](testing.md) | CLI tests, converted upstream suite, report, case conversion and maintenance workflows |
+| [Benchmarking](benchmarking.md) | Sequential performance comparison against Xidel 0.9.8, repeated samples, confidence intervals and baseline results |
 | [Development](development.md) | Build prerequisites, dependencies, source layout, extension points, debugging and release checklist |
 | [Upstream sources](upstream-sources.md) | Every upstream page consulted and how its concepts map into this documentation |
 | [Upstream issue triage](upstream-issues.md) | Snapshot of open upstream issues, relevance to rxidel and decisions |
