@@ -76,6 +76,17 @@ def sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
+def project_relative(path: Path) -> str:
+    """Render a path relative to the project root, with portable separators."""
+    try:
+        relative = os.path.relpath(path.resolve(), ROOT)
+    except ValueError:
+        # Different Windows drive: keep only the file name rather than leaking
+        # a user-specific absolute path into reports.
+        relative = path.name
+    return Path(relative).as_posix()
+
+
 def percentile(sorted_values: list[float], fraction: float) -> float:
     if not sorted_values:
         return math.nan
@@ -658,12 +669,12 @@ def main() -> int:
     meta = {
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "reference": {
-            "path": str(reference),
+            "path": project_relative(reference),
             "size": reference.stat().st_size,
             "sha256": sha256_file(reference),
         },
         "candidate": {
-            "path": str(candidate),
+            "path": project_relative(candidate),
             "size": candidate.stat().st_size,
             "sha256": sha256_file(candidate),
         },
@@ -798,7 +809,7 @@ def main() -> int:
             print(f"  measured {case_index + 1}/{len(comparable)}", flush=True)
 
     write_outputs(output_dir, meta, results, exclusions)
-    print(f"report: {output_dir / 'benchmark-report.md'}")
+    print(f"report: {project_relative(output_dir / 'benchmark-report.md')}")
     for suite in meta["suites"]:
         subset = [r for r in results if r["suite"] == suite]
         if not subset:

@@ -36,6 +36,10 @@ directory (for example the GNU test build used on this machine:
 different files. A candidate missing from disk is an error; the script never
 falls back to an unoptimized or stale build.
 
+Generated reports, JSON metadata and CSV files record executable and output
+paths relative to the project root with portable `/` separators. They do not
+embed user-specific home directories or absolute Windows/macOS/Linux paths.
+
 ## Measurement protocol
 
 - **Sequential execution only.** No benchmark run overlaps another process
