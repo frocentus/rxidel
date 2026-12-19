@@ -50,10 +50,10 @@ function test sets (`fn-abs`, `fn-string-length`, `fn-concat`, `fn-empty`,
 
 | Scope | Passed | Failed | Skipped | Total |
 | --- | ---: | ---: | ---: | ---: |
-| 19 selected sets | 1084 | 38 | 376 | 1498 |
+| 19 selected sets | 1089 | 33 | 376 | 1498 |
 
-Of the 1122 executed cases, 1084 pass. The remaining 38 failures are grouped in
-numeric bounds/formatting (`fn-floor` 9, `fn-ceiling` 6, `fn-round` 2),
+Of the 1122 executed cases, 1089 pass. The remaining 33 failures are grouped in
+numeric bounds/formatting (`fn-floor` 7, `fn-ceiling` 4, `fn-round` 1),
 Unicode collation (`fn-starts-with` 9, `fn-ends-with` 8) and two boolean and
 two string-join edge cases. The 376 skips include 151 `assert-type` assertions
 the harness cannot yet evaluate, 105 source-document environments, 80

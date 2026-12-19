@@ -199,3 +199,19 @@ fn random_number_generator_has_stable_next_and_permute_functions() {
         "true\ntrue\n",
     );
 }
+
+#[test]
+fn transform_options_and_standard_transform_function() {
+    assert_xquery(
+        r#"let $f := function($x){ if(name($x)="a") then <b><c/></b> else if(name($x)="c") then <d/> else $x } return serialize(x:transform(<root><a/></root>, $f, map{"always-recurse":true()}), map{"method":"xml"})"#,
+        "<root><b><d/></b></root>\n",
+    );
+    assert_xquery(
+        r#"let $f := function($x){ if(name($x)="a") then <b><c/></b> else if(name($x)="c") then <d/> else $x } return serialize(x:transform(<root><a/></root>, $f), map{"method":"xml"})"#,
+        "<root><b><c/></b></root>\n",
+    );
+    assert_xquery(
+        r#"let $xsl := '<xsl:stylesheet xmlns:xsl="http://www.w3.org/1999/XSL/Transform" version="1.0"><xsl:template match="/"><out><xsl:value-of select="count(//i)"/></out></xsl:template></xsl:stylesheet>' let $result := fn:transform(map{"stylesheet-text":$xsl, "source-node":parse-xml('<d><i/><i/></d>')}) return serialize($result?output, map{"method":"xml"})"#,
+        "<out>2</out>\n",
+    );
+}

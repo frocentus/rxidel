@@ -254,6 +254,9 @@ pub fn call_builtin(runtime: &mut Runtime, name: &str, args: Vec<Sequence>, ctx:
     if prefix.is_empty() && local.starts_with("__rx_rng_") {
         return rng_encoded_call(local, &args);
     }
+    if prefix == "fn" && local == "transform" {
+        return standard_transform_builtin(&args);
+    }
     match prefix {
         "xs" => return xs_constructor(local, &args, runtime.config.print_type_annotations),
         "math" => return math_function(local, &args),
@@ -693,6 +696,12 @@ pub fn call_builtin(runtime: &mut Runtime, name: &str, args: Vec<Sequence>, ctx:
             }
         }
         "ceiling" | "floor" | "round" | "round-half-to-even" => {
+            if args.len() != 1 {
+                return Err(err(
+                    "XPST0017",
+                    format!("{} expects exactly one argument", local),
+                ));
+            }
             let v = first(&args, 0).cloned().or_else(|| ctx.context_item().cloned());
             let Some(it) = v else { return Ok(Vec::new()); };
             if let Item::Int(_) = it {
@@ -3861,7 +3870,7 @@ fn replace_nodes_builtin(runtime: &mut Runtime, args: &[Sequence], ctx: &EvalCtx
     let functions = vec![function];
     let mut out = Vec::new();
     for root in roots {
-        out.extend(transform_item(runtime, &Item::Node(root), &functions, ctx, 0)?);
+        out.extend(transform_item(runtime, &Item::Node(root), &functions, ctx, 0, false)?);
     }
     Ok(out)
 }
@@ -3918,6 +3927,65 @@ fn xslt_builtin(args: &[Sequence]) -> XResult<Sequence> {
     } else {
         Ok(vec![Item::String(output)])
     }
+}
+
+fn standard_transform_builtin(args: &[Sequence]) -> XResult<Sequence> {
+    let options = first(args, 0)
+        .and_then(|item| match item.untyped() {
+            Item::Object(properties) => Some(properties),
+            _ => None,
+        })
+        .ok_or_else(|| err("XPTY0004", "fn:transform expects an options map"))?;
+    let option_text = |name: &str| {
+        object_get(options, name)
+            .and_then(|value| value.first())
+            .map(Item::string_value)
+    };
+    let stylesheet = if let Some(text) = option_text("stylesheet-text") {
+        text
+    } else if let Some(location) = option_text("stylesheet-location") {
+        fs::read_to_string(location.trim())
+            .map_err(|error| err("FODC0002", format!("cannot read stylesheet: {}", error)))?
+    } else if let Some(node) = object_get(options, "stylesheet-node")
+        .and_then(|value| value.first())
+        .and_then(Item::as_node)
+    {
+        node.outer_xml()
+    } else {
+        return Err(err(
+            "XTDE0000",
+            "fn:transform needs stylesheet-text, stylesheet-location or stylesheet-node",
+        ));
+    };
+    let source = if let Some(node) = object_get(options, "source-node")
+        .and_then(|value| value.first())
+        .and_then(Item::as_node)
+    {
+        Some(node.outer_xml())
+    } else {
+        option_text("source-file").map(|path| {
+            fs::read_to_string(path.trim())
+                .map_err(|error| err("FODC0002", format!("cannot read source: {}", error)))
+        }).transpose()?
+    };
+    let template = option_text("initial-template");
+    let output = weft_xpath_ir::xslt::transform::transform_text(
+        &stylesheet,
+        source.as_deref(),
+        template.as_deref(),
+    )
+    .map_err(|code| err("XTDE0000", format!("XSLT transformation failed: {}", code)))?;
+    let result = if let Ok(document) =
+        crate::dom::parse_xml_document(&output, None, InputFormat::XmlStrict)
+    {
+        Item::Node(NodeRef::document(document))
+    } else {
+        Item::String(output)
+    };
+    Ok(vec![Item::Object(vec![
+        ("output".to_string(), vec![result]),
+        ("messages".to_string(), Vec::new()),
+    ])])
 }
 
 fn rng_seed(text: &str) -> u64 {
@@ -4001,9 +4069,17 @@ fn rng_encoded_call(local: &str, args: &[Sequence]) -> XResult<Sequence> {
 fn transform_builtin(runtime: &mut Runtime, args: &[Sequence], ctx: &EvalCtx) -> XResult<Sequence> {
     let seq = args.first().cloned().unwrap_or_default();
     let func = args.get(1).cloned().unwrap_or_default();
+    let always_recurse = first(args, 2)
+        .and_then(|item| match item.untyped() {
+            Item::Object(properties) => object_get(properties, "always-recurse"),
+            _ => None,
+        })
+        .and_then(|value| value.first())
+        .map(Item::to_bool)
+        .unwrap_or(false);
     let mut out = Vec::new();
     for item in seq {
-        out.extend(transform_item(runtime, &item, &func, ctx, 0)?);
+        out.extend(transform_item(runtime, &item, &func, ctx, 0, always_recurse)?);
     }
     Ok(out)
 }
@@ -4014,6 +4090,7 @@ fn transform_item(
     func: &Sequence,
     ctx: &EvalCtx,
     depth: usize,
+    always_recurse: bool,
 ) -> XResult<Sequence> {
     if depth > 256 {
         return Err(err("XDYN0001", "transform recursion limit exceeded"));
@@ -4034,6 +4111,7 @@ fn transform_item(
                                 func,
                                 ctx,
                                 depth + 1,
+                                always_recurse,
                             )?);
                         }
                         // Build a replacement element with transformed content.
@@ -4080,6 +4158,7 @@ fn transform_item(
                                 func,
                                 ctx,
                                 depth + 1,
+                                always_recurse,
                             )?);
                         }
                         if new_content.len() == n.children().len()
@@ -4106,6 +4185,24 @@ fn transform_item(
                         return Ok(vec![Item::Node(NodeRef::document(doc.freeze()))]);
                     }
                 }
+            }
+            if always_recurse {
+                let mut expanded = Vec::new();
+                for value in &result {
+                    if matches!(value, Item::Node(_)) {
+                        expanded.extend(transform_item(
+                            runtime,
+                            value,
+                            func,
+                            ctx,
+                            depth + 1,
+                            true,
+                        )?);
+                    } else {
+                        expanded.push(value.clone());
+                    }
+                }
+                return Ok(expanded);
             }
             Ok(result)
         }

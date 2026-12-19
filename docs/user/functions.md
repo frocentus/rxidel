@@ -300,11 +300,14 @@ x:call-action("details")
 - `system()` runs through `cmd /C` on Windows and `sh -c` elsewhere. Never pass
   untrusted strings to it.
 - `transform()`/`x:transform()` handle element and document trees recursively;
-  the `always-recurse` option of the upstream API is not yet complete.
+  `always-recurse: true()` also transforms nodes returned by the callback.
   `x:replace-nodes()` replaces selected nodes, including inside document
   nodes; replacing attributes or namespace nodes is not specially handled.
-- `transform` in `rxidel` is the Xidel extension function; the W3C
-  `fn:transform` stylesheet function is not implemented as a separate API.
+- `fn:transform()` is the W3C XSLT entry point and accepts the core
+  `stylesheet-text`, `stylesheet-location`, `stylesheet-node`, `source-node`,
+  `source-file` and `initial-template` options. It returns a map with `output`
+  and an empty `messages` sequence. It is separate from Xidel's callback-based
+  `transform`/`x:transform`.
 
 ## Functions intentionally not provided
 
