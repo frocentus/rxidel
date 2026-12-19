@@ -221,6 +221,14 @@ fn transform_options_and_standard_transform_function() {
 }
 
 #[test]
+fn uca_primary_accent_folding_and_blanked_alternate() {
+    assert_xquery(
+        r#"fn:contains("database", "däta", "http://www.w3.org/2013/collation/UCA?lang=en;strength=primary"), fn:starts-with("Database", "data", "http://www.w3.org/2013/collation/UCA?lang=en;strength=primary"), fn:ends-with("database", "bäse", "http://www.w3.org/2013/collation/UCA?lang=en;strength=primary"), fn:contains("abc-def", "abcdef", "http://www.w3.org/2013/collation/UCA?lang=en;alternate=blanked"), fn:contains("abcdef", "c-d", "http://www.w3.org/2013/collation/UCA?lang=en;alternate=blanked")"#,
+        "true\ntrue\ntrue\ntrue\ntrue\n",
+    );
+}
+
+#[test]
 fn load_xquery_module_returns_variables_and_function_items() {
     let directory = std::env::temp_dir().join(format!("rxidel-load-module-{}", std::process::id()));
     std::fs::create_dir_all(&directory).expect("create module temp directory");

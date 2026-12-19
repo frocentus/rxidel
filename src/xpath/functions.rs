@@ -78,29 +78,58 @@ fn int_arg(args: &[Sequence], i: usize, default: i64) -> i64 {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum CollationMode {
-    Codepoint,
-    AsciiCaseInsensitive,
-    UnicodeCaseInsensitive,
+enum CaseFold {
+    None,
+    Ascii,
+    Unicode,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct CollationMode {
+    case_fold: CaseFold,
+    strip_accents: bool,
+    ignore_hyphens: bool,
 }
 
 fn collation_mode(uri: &str) -> XResult<CollationMode> {
     if uri.is_empty()
         || uri == "http://www.w3.org/2005/xpath-functions/collation/codepoint"
     {
-        return Ok(CollationMode::Codepoint);
+        return Ok(CollationMode {
+            case_fold: CaseFold::None,
+            strip_accents: false,
+            ignore_hyphens: false,
+        });
     }
     if uri == "http://www.w3.org/2005/xpath-functions/collation/html-ascii-case-insensitive" {
-        return Ok(CollationMode::AsciiCaseInsensitive);
+        return Ok(CollationMode {
+            case_fold: CaseFold::Ascii,
+            strip_accents: false,
+            ignore_hyphens: false,
+        });
     }
     if uri.starts_with("http://www.w3.org/2013/collation/UCA?") {
-        let strength = uri
-            .split(';')
-            .find_map(|part| part.strip_prefix("strength="))
-            .unwrap_or("tertiary");
-        return Ok(match strength {
-            "primary" | "secondary" => CollationMode::UnicodeCaseInsensitive,
-            _ => CollationMode::Codepoint,
+        let options = uri.split_once('?').map(|(_, options)| options).unwrap_or("");
+        let option = |key: &str| {
+            options
+                .split([';', '&'])
+                .find_map(|part| part.strip_prefix(key).and_then(|value| value.strip_prefix('=')))
+        };
+        if option("numeric") == Some("yes") {
+            return Err(err(
+                "FOCH0004",
+                "UCA numeric collation is not supported",
+            ));
+        }
+        let strength = option("strength").unwrap_or("tertiary");
+        return Ok(CollationMode {
+            case_fold: if matches!(strength, "primary" | "secondary") {
+                CaseFold::Unicode
+            } else {
+                CaseFold::None
+            },
+            strip_accents: strength == "primary",
+            ignore_hyphens: option("alternate") == Some("blanked"),
         });
     }
     Err(err("FOCH0002", format!("unsupported collation `{}`", uri)))
@@ -116,17 +145,34 @@ fn string_relation(
     let mode = if args.len() > collation_arg {
         collation_mode(&s_arg(args, collation_arg))?
     } else {
-        CollationMode::Codepoint
+        CollationMode {
+            case_fold: CaseFold::None,
+            strip_accents: false,
+            ignore_hyphens: false,
+        }
     };
-    Ok(match mode {
-        CollationMode::Codepoint => relation(left, right),
-        CollationMode::AsciiCaseInsensitive => {
-            relation(&left.to_ascii_lowercase(), &right.to_ascii_lowercase())
+    fn normalize(value: &str, mode: CollationMode) -> String {
+        let folded = match mode.case_fold {
+            CaseFold::None => value.to_string(),
+            CaseFold::Ascii => value.to_ascii_lowercase(),
+            CaseFold::Unicode => value.to_lowercase(),
+        };
+        let decomposed: String = if mode.strip_accents {
+            use unicode_normalization::UnicodeNormalization;
+            folded
+                .nfd()
+                .filter(|character| !unicode_normalization::char::is_combining_mark(*character))
+                .collect()
+        } else {
+            folded
+        };
+        if mode.ignore_hyphens {
+            decomposed.replace('-', "")
+        } else {
+            decomposed
         }
-        CollationMode::UnicodeCaseInsensitive => {
-            relation(&left.to_lowercase(), &right.to_lowercase())
-        }
-    })
+    }
+    Ok(relation(&normalize(left, mode), &normalize(right, mode)))
 }
 
 fn ctx_node(args: &[Sequence], ctx: &EvalCtx) -> Option<NodeRef> {

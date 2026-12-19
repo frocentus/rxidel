@@ -50,18 +50,12 @@ It evaluates `assert-true`, `assert-false`, `assert-empty`,
 expressions with `$result` bound, error assertions and boolean combinations of
 those checks. Each sub-assertion is checked by its own candidate invocation.
 
-Tests are **skipped and counted separately** when they need:
-
-- a schema-aware query environment,
-- an engine feature that this build does not implement, or
-- a Unicode/dependency capability that is not declared.
-
 Source documents (single context document), external parameters, higher-order
-function dependencies and legacy-only XQuery 1.0 declarations are active in the
-runner. Assertion kinds and environment parameters no longer gate a test.
-
-This makes the denominator honest while the harness grows. A skipped test is
-never reported as passed.
+function dependencies, legacy-only XQuery 1.0 declarations, UCA fallback
+features, schema environments and Unicode-version dependencies all run in the
+runner. Schema elements are loaded as untyped source documents because rxidel
+does not expose PSVI schema typing to XPath queries. None of the selected
+1498 cases is skipped; schema-dependent tests that need typing fail visibly.
 
 ## Current 19-test-set baseline
 
@@ -70,44 +64,43 @@ function test sets, the ones passed by `--test-set` in the command above:
 
 | Scope | Passed | Failed | Skipped | Total |
 | --- | ---: | ---: | ---: | ---: |
-| 19 selected sets | 1470 | 4 | 24 | 1498 |
+| 19 selected sets | 1489 | 9 | 0 | 1498 |
 
-Of the 1474 executed cases, 1470 pass. The four failures are:
+All 1498 cases are executed; 1489 pass. The nine failures are:
 
 | Case | Actual | Expected / assessment |
 | --- | --- | --- |
 | `fn-boolean:context-item-1` | `false` | `XPDY0002`: a context item is absent inside the invoked closure |
+| `fn-lower-case:fn-lower-case-19` | `false` | Unicode 7.0 mapping for U+037F differs from the Rust Unicode tables |
 | `fn-round:K-RoundFunc-2` | `1` | `XPST0017`: XQuery 1.0 does not allow the two-argument `round` |
+| `fn-string-length:fn-string-length-22` | `false` | Needs schema-typed QName source; untyped evaluation returns a different length |
+| `fn-string-length:fn-string-length-23` | `55` | Expected `FOTY0012` from schema-aware element typing, absent without PSVI |
+| `fn-string-length:fn-string-length-25` | `100` | Expected `XPTY0004` for a schema-typed numeric argument, absent without PSVI |
 | `fn-string-join:fn-string-join-27` | `12345` | `XPTY0004` in strict W3C mode; intentional Xidel conversion extension |
 | `fn-string-join:K-StringJoinFunc-1` | `"a string"` | `XPST0017` in XQuery 1.0; intentional Xidel one-argument extension |
+| `fn-upper-case:fn-upper-case-19` | `false` | Unicode 7.0 mapping for U+03FF differs from the Rust Unicode tables |
 
-The two string-join differences preserve original Xidel behaviour. The
-context-item and legacy `round` failures are real engine gaps. This subset is
-not representative of the whole QT3 suite and must not be quoted as a global
-score. The generated Markdown and JSON reports contain every skip reason and
-failure query/output.
+The two string-join differences preserve original Xidel behaviour. The other
+seven failures are real engine gaps: closure context absence, legacy `round`
+arity, schema-aware `string-length` typing and two Unicode-version-specific
+case mappings. This subset is not representative of the whole QT3 suite and
+must not be quoted as a global score. The generated Markdown and JSON reports
+contain every failure query/output.
 The measurement is a snapshot of the W3C repository's `master` at that date;
 `--download` is not version-pinned. Use a local checkout for a longer-lived
 comparison and record its revision with any reported numbers.
 
-## What the skipped cases mean
+## Previously skipped cases
 
-A skipped case is **unmeasured**: it is neither a pass nor a known rxidel
-defect. The harness deliberately does not guess at unsupported test
-environments or dependencies. Of the 24 skipped cases:
-
-| Reason | Cases | What is missing |
-| --- | ---: | --- |
-| `advanced-uca-fallback` | 14 | rxidel does not implement advanced UCA collation fallback |
-| environment `schema` | 6 | Harness has no schema-aware query environment with loaded schema/PSVI |
-| `unicode-version:7.0` | 2 | Exact Unicode-version-specific behaviour is not declared |
-| `schemaValidation` feature dependency | 2 | No schema-aware XPath/XQuery validation mode |
-
-All 24 reflecting engine/dependency limits: 14 advanced UCA fallback, 6
-schema-aware environments, 2 `schemaValidation` dependencies and 2 exact
-Unicode-version dependencies. They remain unmeasured and are never counted as
-passes. Harness gating was reduced from **358** cases to **0**; adding
-schema-aware query support and advanced UCA fallback is now the limiting work.
+The last 24 skips were turned into real executions rather than pass credits.
+The 14 UCA fallback cases all pass after adding primary accent folding,
+`alternate=blanked` and `FOCH0004` for `numeric=yes`. Of the six schema
+environments, four `fn-not` cases and `fn-string-length-24` pass with the
+untyped source document; the other three expose the lack of schema typing.
+Both Unicode-7.0 case-mapping tests execute and expose two mapping differences
+between Unicode 7.0 and the current Rust Unicode tables. Thus 19 of the 24 now
+pass and five become visible failures among the nine above. No case is silently
+treated as passing.
 
 ## Current implementation status
 
@@ -117,8 +110,8 @@ bindings, supported collation modes, collection/module APIs, pattern
 `matched-text()` spans, optional XSD-validated and XSLT-transformed queries,
 and many XPath/XQuery 3.1 and Xidel helpers. The optional modules rely on their
 upstream crates' limits: XSD 1.0 defaults and partial XSLT 3.0. The harness now
-executes assertion-type checks, source-document and external-parameter
-environments, higher-order dependencies and legacy modes. Remaining skips need
-schema-aware query support or additional engine semantics.
+executes every case in these 19 sets. Remaining work is engine semantics
+(schema-aware XPath/XQuery typing, Unicode-version mappings, closure context
+absence and legacy-mode arity), not harness gating.
 
 [Back to documentation index](../README.md)

@@ -29,7 +29,9 @@ ALLOWED_SPECS = {
     "XP20", "XP20+", "XP30", "XP30+", "XP31", "XP31+",
     "XQ10", "XQ10+", "XQ11", "XQ11+", "XQ30", "XQ30+", "XQ31", "XQ31+",
 }
-SUPPORTED_FEATURES = {"higherOrderFunctions"}
+SUPPORTED_FEATURES = {
+    "higherOrderFunctions", "advanced-uca-fallback", "schemaValidation",
+}
 
 
 def local_name(element: ET.Element) -> str:
@@ -128,8 +130,6 @@ def environment_is_supported(
         if kind == "namespace":
             prefix = child.get("prefix", "")
             uri = child.get("uri", "")
-            if not prefix:
-                return False, empty, "environment with default namespace"
             namespaces.append((prefix, uri))
             continue
         if kind == "param":
@@ -140,12 +140,17 @@ def environment_is_supported(
             params.append((name, select))
             continue
         if kind == "source":
-            if set(child.attrib) != {"file", "role"} or child.get("role") != ".":
+            allowed_attributes = {"file", "role", "validation", "uri"}
+            if not set(child.attrib).issubset(allowed_attributes) or child.get("role") != ".":
                 return False, empty, "source feature beyond a single context document"
             filename = child.get("file")
             if not filename:
                 return False, empty, "source without file"
             sources.append(filename)
+            continue
+        if kind == "schema":
+            # Load the source as an untyped document. Schema-aware PSVI typing
+            # is not available; tests that truly need it must fail visibly.
             continue
         return False, empty, f"environment feature {kind}"
     return True, {"namespaces": namespaces, "params": params, "sources": sources}, ""
@@ -160,6 +165,8 @@ def dependency_supported(test_case: ET.Element, set_root: ET.Element) -> tuple[b
         if kind == "feature" and values and all(
             value in SUPPORTED_FEATURES for value in values
         ):
+            continue
+        if kind == "unicode-version" and values == ["7.0"]:
             continue
         if kind != "spec":
             return False, f"dependency {kind}:{' '.join(values)}"
@@ -507,9 +514,15 @@ def main() -> int:
             parameter_prolog, query = apply_parameters(query, params)
             version = legacy_version(test_case, test_set)
             version_prolog = f'xquery version "{version}";\n' if version else ""
-            prolog = version_prolog + parameter_prolog + "".join(
-                f'declare namespace {prefix} = "{uri}";\n' for prefix, uri in namespaces
+            namespace_prolog = "".join(
+                (
+                    f'declare namespace {prefix} = "{uri}";\n'
+                    if prefix
+                    else f'declare default element namespace "{uri}";\n'
+                )
+                for prefix, uri in namespaces
             )
+            prolog = version_prolog + parameter_prolog + namespace_prolog
             try:
                 passed, procedure = evaluate_assertion_candidate(
                     result_spec,
@@ -562,10 +575,11 @@ def main() -> int:
         f"- Passed: **{counts['passed']}**, failed: **{counts['failed']}**, skipped: **{counts['skipped']}**",
         "",
         "This is a self-contained subset result. Source documents, external "
-        "parameters, assert-type/deep-eq and higher-order-function cases are "
-        "executed. Only cases needing schema-aware environments or unsupported "
-        "engine dependencies are skipped explicitly; a skipped case is unmeasured, "
-        "neither passed nor failed. This is not a full QT3 conformance score.",
+        "parameters, assertion types, higher-order functions, legacy modes, UCA "
+        "fallback, schema environments and Unicode-version cases are executed. "
+        "Schema environments use untyped source documents, so tests needing PSVI "
+        "fail visibly instead of being skipped. Any remaining skipped case is "
+        "unmeasured, neither passed nor failed. This is not a full QT3 conformance score.",
         "",
         "## Test sets",
         "",
