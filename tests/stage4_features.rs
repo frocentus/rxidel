@@ -647,6 +647,28 @@ fn printed_json_format_and_print_variables_final() {
 }
 
 #[test]
+fn strict_type_checking_no_extended_json_and_xmlns() {
+    let strict = run(&["--strict-type-checking", "--xquery", r#""1" + 2"#]);
+    assert_failure(&strict);
+    assert!(stderr(&strict).contains("XPTY0004"), "stderr: {}", stderr(&strict));
+    assert_stdout(&run(&["--xquery", r#""1" + 2"#]), "3\n");
+
+    let no_extended = run(&["--no-extended-json", "-e", r#"{"a":1}/a"#]);
+    assert_failure(&no_extended);
+    assert_stdout(&run(&["-e", r#"{"a":1}/a"#]), "1\n");
+
+    assert_stdout(
+        &run(&[
+            "--xmlns",
+            "ex=http://example.com/ns",
+            "--xquery",
+            "namespace-uri(<ex:a/>)",
+        ]),
+        "http://example.com/ns\n",
+    );
+}
+
+#[test]
 fn file_module_raw_bytes_append_offsets_and_paths() {
     let dir = tmp_dir("files");
     let latin1 = dir.join("latin1");

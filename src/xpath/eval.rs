@@ -638,6 +638,14 @@ impl Runtime {
                         return Ok(vec![Item::Float(left - right)]);
                     }
                 }
+                if self.config.strict_type_checking
+                    && !(is_strict_numeric_item(a) && is_strict_numeric_item(b))
+                {
+                    return Err(XError::new(
+                        "XPTY0004",
+                        "strict type checking rejects implicit conversion to a numeric type",
+                    ));
+                }
                 let na = numeric_item(a).ok_or_else(|| XError::new("XPTY0004", "arithmetic operand is not numeric"))?;
                 let nb = numeric_item(b).ok_or_else(|| XError::new("XPTY0004", "arithmetic operand is not numeric"))?;
                 let result = match op {
@@ -1562,6 +1570,10 @@ pub fn numeric_item(item: &Item) -> Option<(Item, bool)> {
         }
         _ => None,
     }
+}
+
+fn is_strict_numeric_item(item: &Item) -> bool {
+    matches!(item.untyped(), Item::Int(_) | Item::Float(_))
 }
 
 fn error_qname(code: &str) -> String {

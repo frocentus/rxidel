@@ -22,6 +22,8 @@ pub struct RuntimeConfig {
     pub strict_type_checking: bool,
     pub ignore_namespaces: bool,
     pub json_mode: String,
+    /// Namespace prefixes declared with the CLI `--xmlns prefix=uri` option.
+    pub cli_namespaces: HashMap<String, String>,
     pub default_variable_name: String,
     pub cli_variables: HashMap<String, String>,
     pub external_vars: HashMap<String, Sequence>,
@@ -54,6 +56,7 @@ impl Default for RuntimeConfig {
             strict_type_checking: false,
             ignore_namespaces: false,
             json_mode: "unified".into(),
+            cli_namespaces: HashMap::new(),
             default_variable_name: "result".into(),
             cli_variables: HashMap::new(),
             external_vars: HashMap::new(),

@@ -40,7 +40,18 @@ pub fn parse_query(src: &str) -> Result<Expr, String> {
 }
 
 pub fn parse_query_with_options(src: &str, options: ParseOptions) -> Result<Expr, String> {
+    parse_query_with_options_and_namespaces(src, options, &HashMap::new())
+}
+
+pub fn parse_query_with_options_and_namespaces(
+    src: &str,
+    options: ParseOptions,
+    initial_namespaces: &HashMap<String, String>,
+) -> Result<Expr, String> {
     let mut p = Parser::new_with_options(src, options);
+    for (prefix, uri) in initial_namespaces {
+        p.namespaces.insert(prefix.clone(), uri.clone());
+    }
     let expr = p.parse_prolog_and_body()?;
     let _ = p.eat_tok(&Tok::Semicolon);
     let tok = p.peek()?;

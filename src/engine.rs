@@ -17,7 +17,9 @@ use crate::runtime::{Page, Runtime};
 use crate::value::{object_get, Item, Sequence};
 use crate::xpath::ast::Expr;
 use crate::xpath::eval::EvalCtx;
-use crate::xpath::parser::{parse_query_with_options, ParseOptions};
+use crate::xpath::parser::{
+    parse_query_with_options_and_namespaces, ParseOptions,
+};
 
 #[derive(Clone, Debug)]
 pub struct EngineOptions {
@@ -113,7 +115,15 @@ impl Engine {
         }
         let forbid = self.literals_forbidden();
         let options = self.parse_options_for(kind);
-        let result = compile_expression(kind, expr, &self.runtime.config.json_mode, forbid, options);
+        let result = compile_expression(
+            kind,
+            expr,
+            &self.runtime.config.json_mode,
+            forbid,
+            options,
+            &self.runtime.config.cli_namespaces,
+            self.runtime.config.no_extended_json,
+        );
         result
     }
 
@@ -148,7 +158,15 @@ impl Engine {
         let json_mode = self.runtime.config.json_mode.clone();
         let forbid = self.literals_forbidden();
         let options = self.parse_options_for(kind);
-        let result = compile_expression(kind, expr, &json_mode, forbid, options);
+        let result = compile_expression(
+            kind,
+            expr,
+            &json_mode,
+            forbid,
+            options,
+            &self.runtime.config.cli_namespaces,
+            self.runtime.config.no_extended_json,
+        );
         self.compile_cache.insert(key, result.clone());
         result
     }
@@ -1166,6 +1184,8 @@ fn compile_expression(
     json_mode: &str,
     forbid_literals: bool,
     mut parse_options: ParseOptions,
+    namespaces: &HashMap<String, String>,
+    no_extended_json: bool,
 ) -> Result<CompiledKind, String> {
     // An unrecognized `--json-mode` value (including `default`) leaves the
     // mode undefined upstream.  For XPath/XQuery extracts the undefined mode
@@ -1188,14 +1208,20 @@ fn compile_expression(
     match kind {
         ExtractKind::XPath => {
             validate_json_mode_source(expr, effective_mode, effective_forbid)?;
-            let ast = parse_query_with_options(expr, parse_options)
+            if no_extended_json && has_non_jsoniq_json_path(expr) {
+                return Err("PXP JSON extensions are disabled".into());
+            }
+            let ast = parse_query_with_options_and_namespaces(expr, parse_options, namespaces)
                 .map_err(|e| format!("cannot parse expression `{}`: {}", expr, e))?;
             Ok(CompiledKind::Expr(ast))
         }
         ExtractKind::XQuery => {
             let source = decode_xquery_entities(expr);
             validate_json_mode_source(&source, effective_mode, effective_forbid)?;
-            let ast = parse_query_with_options(&source, parse_options)
+            if no_extended_json && has_non_jsoniq_json_path(&source) {
+                return Err("PXP JSON extensions are disabled".into());
+            }
+            let ast = parse_query_with_options_and_namespaces(&source, parse_options, namespaces)
                 .map_err(|e| format!("cannot parse expression `{}`: {}", expr, e))?;
             Ok(CompiledKind::Expr(ast))
         }
@@ -1214,7 +1240,10 @@ fn compile_expression(
                 return Ok(CompiledKind::Pattern(pat));
             }
             let decoded = decode_xquery_entities(expr);
-            match parse_query_with_options(&decoded, parse_options) {
+            if no_extended_json && has_non_jsoniq_json_path(&decoded) {
+                return Err("PXP JSON extensions are disabled".into());
+            }
+            match parse_query_with_options_and_namespaces(&decoded, parse_options, namespaces) {
                 Ok(ast) => {
                     validate_json_mode_source(&decoded, effective_mode, effective_forbid)?;
                     Ok(CompiledKind::Expr(ast))
@@ -1227,6 +1256,29 @@ fn compile_expression(
         }
         ExtractKind::MultiPage => Err("multipage templates are not supported by this build yet".into()),
     }
+}
+
+/// Detect the non-JSONiq object/array property-access extension (`{...}/name`
+/// or `[...]/name`) disabled by `--no-extended-json`. Dot access is a separate
+/// legacy extension in Xidel and remains controlled by --dot-notation.
+fn has_non_jsoniq_json_path(source: &str) -> bool {
+    let bytes = source.as_bytes();
+    for (index, byte) in bytes.iter().enumerate() {
+        if *byte != b'}' && *byte != b']' {
+            continue;
+        }
+        let mut next = index + 1;
+        while next < bytes.len() && bytes[next].is_ascii_whitespace() {
+            next += 1;
+        }
+        if next < bytes.len() && bytes[next] == b'/' {
+            let following = bytes.get(next + 1).copied();
+            if !matches!(following, Some(b'/')) {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 fn filter_events(events: &[PatEvent], exclude: &[String], include: &[String]) -> Vec<PatEvent> {

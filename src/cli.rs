@@ -963,7 +963,26 @@ pub fn parse_cli(cli_args: &[String]) -> Result<CliOutcome, String> {
                     }
                 }
                 "xmlns" => {
-                    let _ = take_value(&args, &mut i, inline, &name)?;
+                    let v = take_value(&args, &mut i, inline, &name)?;
+                    for binding in v.split(',') {
+                        let Some((prefix, uri)) = binding.trim().split_once('=') else {
+                            return Err(format!(
+                                "invalid namespace declaration `{}` (expected prefix=uri)",
+                                binding
+                            ));
+                        };
+                        let prefix = prefix.trim();
+                        let uri = uri.trim();
+                        if prefix.is_empty() || uri.is_empty() {
+                            return Err(format!(
+                                "invalid namespace declaration `{}` (expected prefix=uri)",
+                                binding
+                            ));
+                        }
+                        st.runtime_config
+                            .cli_namespaces
+                            .insert(prefix.to_string(), uri.to_string());
+                    }
                 }
                 "output-node-format" | "printed-node-format" => {
                     let v = take_value(&args, &mut i, inline, &name)?;
