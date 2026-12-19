@@ -933,6 +933,16 @@ struct MarkerPlan {
     /// attribute node as context (so `.` reads the attribute value) and fall
     /// back to the element context when that produces nothing.
     fallback: Option<NodeRef>,
+    matched_text: Option<String>,
+    span_start: Option<usize>,
+}
+
+fn is_matched_text_expr(expr: &Expr) -> bool {
+    matches!(
+        expr,
+        Expr::FunctionCall { name, args }
+            if args.is_empty() && name.rsplit(':').next() == Some("matched-text")
+    )
 }
 
 fn quant_bounds(q: &Quant, optional: bool) -> (usize, Option<usize>) {
@@ -1172,11 +1182,15 @@ fn match_element(
                             expr: e.clone(),
                             context: attribute,
                             fallback: expression_has_attribute_axis(e).then(|| node.clone()),
+                            matched_text: None,
+                            span_start: None,
                         },
                         None => MarkerPlan {
                             expr: e.clone(),
                             context: node.clone(),
                             fallback: None,
+                            matched_text: None,
+                            span_start: None,
                         },
                     });
                 }
@@ -1449,10 +1463,13 @@ fn match_units(
         }
         match unit {
             PatNode::Marker { expr } => {
+                let matched = is_matched_text_expr(expr);
                 plans.push(MarkerPlan {
                     expr: expr.clone(),
                     context: enclosing.clone(),
                     fallback: None,
+                    matched_text: matched.then(String::new),
+                    span_start: matched.then_some(pos),
                 });
             }
             PatNode::Read { expr } => {
@@ -1460,6 +1477,8 @@ fn match_units(
                     expr: expr.clone(),
                     context: enclosing.clone(),
                     fallback: None,
+                    matched_text: None,
+                    span_start: None,
                 });
             }
             PatNode::MatchText(spec) => {
@@ -1486,6 +1505,8 @@ fn match_units(
                             expr: e.clone(),
                             context: enclosing.clone(),
                             fallback: None,
+                            matched_text: is_matched_text_expr(e).then(String::new),
+                            span_start: is_matched_text_expr(e).then_some(pos),
                         });
                     }
                 }
@@ -1625,6 +1646,24 @@ fn match_units(
             }
         }
     }
+    for plan in &mut plans {
+        if let Some(start) = plan.span_start.take() {
+            let end = pos.min(cands.len());
+            let mut text = if end > start {
+                cands[start..end]
+                    .iter()
+                    .filter(|candidate| candidate.is_text())
+                    .map(|candidate| candidate.node().value.as_str())
+                    .collect::<String>()
+            } else {
+                enclosing.string_value()
+            };
+            if let Some(line_end) = text.find(['\r', '\n']) {
+                text.truncate(line_end);
+            }
+            plan.matched_text = Some(text);
+        }
+    }
     Ok(Some((pos, plans)))
 }
 
@@ -1637,7 +1676,11 @@ fn evaluate_marker_plans(
     let mut events = Vec::new();
     for plan in plans {
         let c = ctx.with_item(Item::Node(plan.context.clone()));
-        let mut result = runtime.eval_expr(&plan.expr, &c);
+        let mut result = if let Some(text) = &plan.matched_text {
+            Ok(vec![Item::String(text.clone())])
+        } else {
+            runtime.eval_expr(&plan.expr, &c)
+        };
         let mut logged = runtime.assignment_log.split_off(base_len);
         if let Some(fallback) = &plan.fallback {
             let primary_has_result = result

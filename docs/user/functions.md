@@ -315,6 +315,12 @@ x:call-action("details")
   `source-file` and `initial-template` options. It returns a map with `output`
   and an empty `messages` sequence. It is separate from Xidel's callback-based
   `transform`/`x:transform`.
+- `matched-text()` and `x:matched-text()` return the text consumed by the current
+  pattern span from the marker position up to the next line break, including
+  text nodes from intervening elements. A `<br>` matched by the following
+  pattern unit or a literal newline terminates the span. The function is
+  meaningful inside pattern markers; ordinary XPath calls remain unknown
+  functions.
 
 ## Functions intentionally not provided
 

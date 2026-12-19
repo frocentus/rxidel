@@ -392,6 +392,27 @@ fn pattern_meta_policies_and_siblings_reorder() {
 }
 
 #[test]
+fn matched_text_returns_consumed_text_before_line_break() {
+    for function in ["matched-text()", "x:matched-text()"] {
+        let pattern = format!("<p>{{{}}}<br/></p>", function);
+        assert_stdout(
+            &run_with_stdin(
+                &["-e", &pattern],
+                Some("<p>hello <b>world</b><br/>ignored</p>"),
+            ),
+            "hello world\n",
+        );
+    }
+    assert_stdout(
+        &run_with_stdin(
+            &["-e", "<p>{matched-text()}<br/></p>"],
+            Some("<p>first line\nsecond line<br/>ignored</p>"),
+        ),
+        "first line\n",
+    );
+}
+
+#[test]
 fn multipage_variables_loops_include_and_json_page() {
     let dir = tmp_dir("multipage");
     let included = dir.join("included.xml");

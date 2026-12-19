@@ -67,9 +67,11 @@ Markdown and JSON reports contain every skip reason and failure query/output.
 
 The standards milestones added exact arbitrary-precision decimal arithmetic,
 formatting improvements, day/time duration arithmetic, widened window
-bindings, supported collation modes and many 3.1/Xidel helpers. The next harness
-improvement should add `assert-type` and more environment kinds before
-expanding the set selection, so that the pass rate becomes increasingly
-meaningful.
+bindings, supported collation modes, collection/module APIs, optional
+XSD-validated and XSLT-transformed queries, and many 3.1/Xidel helpers. The
+optional modules rely on their upstream crates' limits: XSD 1.0 defaults and
+partial XSLT 3.0. The next harness improvement should add `assert-type` and
+more environment kinds before expanding the set selection, so that the pass
+rate becomes increasingly meaningful.
 
 [Back to documentation index](../README.md)
