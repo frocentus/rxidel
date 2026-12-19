@@ -365,8 +365,16 @@ impl Runtime {
                 self.eval_dynamic_call(base_seq, arg_vals, ctx)
             }
             Expr::Lookup { base, key } => {
+                if let Expr::Var(name) = base.as_ref() {
+                    let borrowed = ctx
+                        .resolve_local(name)
+                        .or_else(|| self.globals.get(name));
+                    if let Some(result) = borrowed.and_then(|values| lookup_borrowed(values, key)) {
+                        return Ok(result);
+                    }
+                }
                 let base_seq = self.eval_expr(base, ctx)?;
-                self.eval_lookup(&base_seq, key, ctx)
+                self.eval_lookup(base_seq, key, ctx)
             }
             Expr::NamedFunctionRef { name, arity } => {
                 Ok(vec![Item::Function(std::rc::Rc::new(FunctionValue::named(name, *arity)))])
@@ -1335,7 +1343,7 @@ impl Runtime {
         Ok(out)
     }
 
-    fn eval_lookup(&mut self, base_seq: &Sequence, key: &LookupKey, ctx: &EvalCtx) -> XResult<Sequence> {
+    fn eval_lookup_ref(&mut self, base_seq: &[Item], key: &LookupKey, ctx: &EvalCtx) -> XResult<Sequence> {
         let mut out = Vec::new();
         for base in base_seq {
             match key {
@@ -1371,6 +1379,38 @@ impl Runtime {
                         lookup_key_into(base, &lk, &mut out);
                     }
                 }
+            }
+        }
+        Ok(out)
+    }
+
+    /// Lookup evaluator that consumes the base sequence. JSON arrays/objects
+    /// can be very large; cloning the selected array and then cloning every
+    /// member again is unnecessary when the base is already an owned temporary.
+    fn eval_lookup(&mut self, base_seq: Sequence, key: &LookupKey, ctx: &EvalCtx) -> XResult<Sequence> {
+        if matches!(key, LookupKey::Key(_)) {
+            return self.eval_lookup_ref(&base_seq, key, ctx);
+        }
+        let mut out = Vec::new();
+        for base in base_seq {
+            match key {
+                LookupKey::Wildcard => match base {
+                    Item::Object(props) => {
+                        for (_, value) in props {
+                            out.extend(value);
+                        }
+                    }
+                    Item::Array(members) => {
+                        for member in members {
+                            out.extend(member);
+                        }
+                    }
+                    _ => {}
+                },
+                LookupKey::Name(_) | LookupKey::Integer(_) => {
+                    lookup_owned(base, key, &mut out);
+                }
+                LookupKey::Key(_) => unreachable!(),
             }
         }
         Ok(out)
@@ -2139,6 +2179,56 @@ fn lookup_single(base: &Item, key: &LookupKey, out: &mut Vec<Item>) {
         (Item::Array(members), LookupKey::Integer(i)) => {
             if *i >= 1 && (*i as usize) <= members.len() {
                 out.extend(members[*i as usize - 1].clone());
+            }
+        }
+        _ => {}
+    }
+}
+
+fn lookup_borrowed(base_seq: &[Item], key: &LookupKey) -> Option<Sequence> {
+    if matches!(key, LookupKey::Key(_)) {
+        return None;
+    }
+    let mut out = Vec::new();
+    for base in base_seq {
+        match key {
+            LookupKey::Wildcard => match base {
+                Item::Object(props) => {
+                    for (_, value) in props {
+                        out.extend(value.clone());
+                    }
+                }
+                Item::Array(members) => {
+                    for member in members {
+                        out.extend(member.clone());
+                    }
+                }
+                _ => {}
+            },
+            _ => lookup_key_into(base, key, &mut out),
+        }
+    }
+    Some(out)
+}
+
+fn lookup_owned(base: Item, key: &LookupKey, out: &mut Vec<Item>) {
+    match (base, key) {
+        (Item::Object(mut props), LookupKey::Name(name)) => {
+            if let Some(position) = props.iter().position(|(key, _)| key == name) {
+                let (_, value) = props.swap_remove(position);
+                out.extend(value);
+            }
+        }
+        (Item::Object(mut props), LookupKey::Integer(index)) => {
+            let name = index.to_string();
+            if let Some(position) = props.iter().position(|(key, _)| key == &name) {
+                let (_, value) = props.swap_remove(position);
+                out.extend(value);
+            }
+        }
+        (Item::Array(mut members), LookupKey::Integer(index)) => {
+            if *index >= 1 && (*index as usize) <= members.len() {
+                out.extend(members.swap_remove(*index as usize - 1));
             }
         }
         _ => {}

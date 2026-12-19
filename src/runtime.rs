@@ -10,7 +10,9 @@ use crate::dom::{
     sniff_root_tag, InputFormat, NodeRef, XmlParseOptions,
 };
 use crate::http::{decode_body, error_action_for_code, ErrorAction, HttpClient, RequestOptions};
-use crate::value::{atomize, json_to_item, json_to_sequence, sequence_to_json, Item, Sequence};
+use crate::value::{
+    atomize, json_to_item_owned, json_to_sequence_owned, sequence_to_json, Item, Sequence,
+};
 use crate::xpath::ast::FunctionDecl;
 use crate::xpath::eval::EvalCtx;
 use crate::xpath::lexer::find_matching_brace;
@@ -103,7 +105,11 @@ pub struct Page {
 
 impl Page {
     pub fn context_item(&self) -> Option<Item> {
-        self.item.clone()
+        self.item.clone().or_else(|| {
+            self.json
+                .as_ref()
+                .and_then(|values| values.first().cloned())
+        })
     }
 
     pub fn context_node(&self) -> Option<NodeRef> {
@@ -144,6 +150,10 @@ pub struct Runtime {
     /// Ordering maps captured by `<t:siblings-header>` during the current
     /// pattern match and consumed by `<t:siblings>`.
     pub pattern_sibling_orders: HashMap<String, Vec<usize>>,
+    /// Bounded cache of compiled XPath regular expressions. Patterns are
+    /// commonly reused inside FLWOR loops; compiling them on every call was a
+    /// measurable hot-path cost.
+    pub regex_cache: HashMap<(String, String), regex::Regex>,
 }
 
 impl Runtime {
@@ -170,6 +180,7 @@ impl Runtime {
             query_base_dir: None,
             stdin_read_buffer,
             pattern_sibling_orders: HashMap::new(),
+            regex_cache: HashMap::new(),
         };
         // Command line / environment variables.
         let cli_vars = rt.config.cli_variables.clone();
@@ -445,11 +456,10 @@ impl Runtime {
                     "jsoniq" | "deprecated"
                 );
                 let seq = if legacy_null {
-                    vec![json_to_item(&parsed)]
+                    vec![json_to_item_owned(parsed)]
                 } else {
-                    json_to_sequence(&parsed)
+                    json_to_sequence_owned(parsed)
                 };
-                let item = seq.first().cloned();
                 Ok(Page {
                     raw: content,
                     bytes,
@@ -458,7 +468,7 @@ impl Runtime {
                     input_format: actual,
                     doc: None,
                     json: Some(seq),
-                    item,
+                    item: None,
                     content_type,
                     headers: Vec::new(),
                     status: 0,

@@ -69,15 +69,35 @@ falls back to an unoptimized or stale build.
   upstream suite is therefore dominated by startup; use the larger workloads
   for engine-path comparisons.
 
-## Baseline run: 2026-12-19
+## Baseline and optimization follow-up: 2026-12-19
 
 Reference: Xidel 0.9.8, sha256 `0d7929623a8d6e3a…`.
-Candidate: optimized GNU build of commit `6f9010c`, sha256
-`f20c36579abd6fca…`, Windows 11 / Python 3.12.10.
+The initial optimized candidate (sha256 `f20c36579abd6fca…`) showed two
+regressions: large JSON traversal (`W005`, 0.712×) and the regex loop (`W011`,
+0.388×). After profiling and the changes listed below, the candidate hash is
+`e0f6b156327c98e8…`; Windows 11 / Python 3.12.10 was used for all runs.
+
+### What was optimized
+
+- **Regex cache:** `matches`, `replace` and `tokenize` previously rebuilt the
+  `regex::Regex` for every call. A per-runtime cache keyed by pattern and flags
+  (bounded to 256 entries) now reuses the compiled automaton. The pure FLWOR
+  loop was already faster than the old binary; repeated regex compilation was
+  the dominant cost.
+- **Owned JSON lookup/member extraction:** lookup evaluation now consumes owned
+  base sequences where possible instead of deep-cloning an array/object and
+  then cloning every member again; `jn:members`/`jn:values` move their input
+  items. Direct variable lookup avoids first cloning the complete `$json`
+  context item.
+- **JSON input conversion:** serde_json's tree is consumed by owned conversion
+  helpers (moving strings/keys instead of cloning them), and the redundant
+  per-page `item` clone for JSON is avoided; `Page::context_item()` derives the
+  item from the stored JSON sequence on demand.
 
 ### Broad upstream check
 
-`--suite upstream --repeats 5 --warmups 1 --bootstrap-rounds 1000`
+`--suite upstream --repeats 3 --warmups 1 --bootstrap-rounds 1000`
+(post-optimization binary):
 
 | Metric | Result |
 | --- | ---: |
@@ -86,18 +106,17 @@ Candidate: optimized GNU build of commit `6f9010c`, sha256
 | Excluded: different stdout | 102 |
 | Excluded: different exit codes | 34 |
 | Excluded: side-effectful case | 1 |
-| Sum of per-case medians, reference | 13,114.53 ms |
-| Sum of per-case medians, candidate | 6,865.13 ms |
-| Aggregate speed-up | **1.910×** |
-| Geometric mean of per-case speed-ups | **1.910×** |
-| Clear faster / slower / overlap | **318 / 0 / 7** |
+| Sum of per-case medians, reference | 13,137.99 ms |
+| Sum of per-case medians, candidate | 7,034.55 ms |
+| Aggregate speed-up | **1.868×** |
+| Geometric mean of per-case speed-ups | **1.872×** |
+| Clear faster / slower / overlap | **317 / 0 / 8** |
 
-No case with a clear confidence interval was slower. Typical per-case
-medians were roughly 39–59 ms for the old binary and 23–31 ms for the new
-binary. Since these are small microbenchmarks, this primarily demonstrates a
-faster startup/CLI path, not a general 1.9× engine speed-up.
+No case with a clear confidence interval was slower. These small
+microbenchmarks primarily measure the startup/CLI path, not general engine
+speed-up.
 
-### Larger workloads
+### Larger workloads after optimization
 
 `--suite workloads --repeats 9 --warmups 2 --bootstrap-rounds 2000`
 
@@ -105,26 +124,35 @@ All 11 workloads passed the identical-output preflight.
 
 | ID | Workload | Reference median | Candidate median | Speed-up |
 | --- | --- | ---: | ---: | ---: |
-| W001 | startup-basic | 38.97 ms | 20.60 ms | 1.891× |
-| W002 | xml-parse-select (12,000 items) | 137.40 ms | 98.12 ms | 1.400× |
-| W003 | xml-filter-xpath | 150.79 ms | 90.38 ms | 1.669× |
-| W004 | html-parse-large (8,000 rows) | 76.30 ms | 63.00 ms | 1.211× |
-| W005 | json-parse-large (10,000 records) | 74.42 ms | 104.55 ms | **0.712×** |
-| W006 | pattern-large-html | 161.65 ms | 111.84 ms | 1.445× |
-| W007 | follow-local-120 | 56.36 ms | 34.80 ms | 1.620× |
-| W008 | transform-serialize | 74.33 ms | 38.14 ms | 1.949× |
-| W009 | xml-serialize-large | 157.28 ms | 101.01 ms | 1.557× |
-| W010 | flwor-sort-6000 | 52.83 ms | 27.01 ms | 1.956× |
-| W011 | regex-loop-3000 | 48.81 ms | 125.83 ms | **0.388×** |
+| W001 | startup-basic | 41.07 ms | 21.55 ms | 1.906× |
+| W002 | xml-parse-select (12,000 items) | 141.63 ms | 100.28 ms | 1.412× |
+| W003 | xml-filter-xpath | 149.12 ms | 92.33 ms | 1.615× |
+| W004 | html-parse-large (8,000 rows) | 75.42 ms | 63.71 ms | 1.184× |
+| W005 | json-parse-large (10,000 records) | 74.93 ms | 73.07 ms | 1.026× (CI overlap) |
+| W006 | pattern-large-html | 159.58 ms | 111.11 ms | 1.436× |
+| W007 | follow-local-120 | 54.18 ms | 35.11 ms | 1.543× |
+| W008 | transform-serialize | 76.42 ms | 37.21 ms | 2.054× |
+| W009 | xml-serialize-large | 157.25 ms | 102.40 ms | 1.536× |
+| W010 | flwor-sort-6000 | 51.93 ms | 27.70 ms | 1.874× |
+| W011 | regex-loop-3000 | 48.96 ms | 41.69 ms | 1.174× |
 
-Sum of medians: **1,029.14 ms → 815.28 ms**, aggregate **1.262×**.
-Geometric mean: **1.316×**. Clear verdicts: **9 faster, 2 slower,
-0 overlap**.
+Sum of medians: **1,030.50 ms → 706.17 ms**, aggregate **1.459×**.
+Geometric mean: **1.491×**. Clear verdicts: **10 faster, 0 slower,
+1 overlap**. The JSON interval overlaps 1 in the nine-repeat run; it is no
+longer a clear regression.
 
-The benchmark deliberately leaves the two slower engine workloads visible:
-large JSON traversal (`W005`) and a regex-heavy loop (`W011`). They are
-candidate optimization targets and should be rechecked with more repeats
-before attributing a cause.
+### Focused 21-repeat recheck
+
+`--suite workloads --cases W005,W011 --repeats 21 --warmups 3`
+
+| Case | Before optimization | After optimization | Reference | After speed-up (95% CI) |
+| --- | ---: | ---: | ---: | --- |
+| W005 JSON | 104.54 ms | **73.28 ms** | 75.82 ms | **1.035×** (1.018–1.048), faster |
+| W011 Regex | 127.47 ms | **39.75 ms** | 48.08 ms | **1.210×** (1.115–1.275), faster |
+
+Relative to the previous candidate, JSON processing time fell by about 30%
+and the regex workload by about 69%. Both now have a confidence interval
+entirely above 1, so the two confirmed regressions are resolved.
 
 ## Interpreting and extending
 
@@ -139,5 +167,5 @@ before attributing a cause.
   reason is written to the report and JSON; fix the workload or treat it as a
   compatibility finding instead of timing it.
 - Raw results are ignored build artifacts under `target/reference-benchmark/`.
-  The baseline numbers above are the reviewed snapshot for the listed commit,
-  binary hashes and machine; they are not a portable performance guarantee.
+  The numbers above are the reviewed snapshot for the listed binary hashes and
+  machine; they are not a portable performance guarantee.

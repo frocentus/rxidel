@@ -745,6 +745,28 @@ fn wait_delays_subsequent_requests() {
 }
 
 #[test]
+fn repeated_regex_cache_and_json_member_extraction_stay_correct() {
+    assert_stdout(
+        &run(&[
+            "--xquery",
+            r#"string-join(for $i in 1 to 2 return replace("abc", "abc", "X"), "|"), replace("abc", "ABC", "X", "i"), replace("abc", "ABC", "X")"#,
+        ]),
+        "X|X\nX\nabc\n",
+    );
+    let json = r#"{"items":[{"name":"a","value":2},{"name":"b","value":3}]}"#;
+    assert_stdout(
+        &run(&[
+            "--input-format",
+            "json",
+            json,
+            "-e",
+            r#"count(jn:members(($json).items)), sum(jn:members(($json).items).value), jn:members(($json).items)[2].name"#,
+        ]),
+        "2\n5\nb\n",
+    );
+}
+
+#[test]
 fn file_module_raw_bytes_append_offsets_and_paths() {
     let dir = tmp_dir("files");
     let latin1 = dir.join("latin1");

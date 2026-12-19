@@ -162,6 +162,24 @@ fn build_regex(pattern: &str, flags: &str) -> Result<regex::Regex, String> {
     b.build().map_err(|e| format!("invalid regular expression: {}", e))
 }
 
+const REGEX_CACHE_LIMIT: usize = 256;
+
+fn cached_regex(
+    runtime: &mut Runtime,
+    pattern: &str,
+    flags: &str,
+) -> Result<regex::Regex, String> {
+    let key = (pattern.to_string(), flags.to_string());
+    if let Some(compiled) = runtime.regex_cache.get(&key) {
+        return Ok(compiled.clone());
+    }
+    let compiled = build_regex(pattern, flags)?;
+    if runtime.regex_cache.len() < REGEX_CACHE_LIMIT {
+        runtime.regex_cache.insert(key, compiled.clone());
+    }
+    Ok(compiled)
+}
+
 fn encode_uri_component(s: &str, keep: &str) -> String {
     let mut out = String::new();
     for b in s.as_bytes() {
@@ -238,7 +256,12 @@ pub fn call_builtin(runtime: &mut Runtime, name: &str, args: Vec<Sequence>, ctx:
         "math" => return math_function(local, &args),
         "map" => return map_function(local, &args, runtime, ctx),
         "array" => return array_function(local, &args, runtime, ctx),
-        "jn" | "libjn" | "jsoniq" => return json_function(local, &args, runtime, ctx),
+        "jn" | "libjn" | "jsoniq" => {
+            if matches!(local, "members" | "values") {
+                return Ok(json_members_owned(args));
+            }
+            return json_function(local, &args, runtime, ctx);
+        }
         "file" => return file_function(local, &args, runtime),
         "x" => {
             if let Some(res) = xidel_prefixed(local, &args, runtime, ctx)? {
@@ -425,7 +448,7 @@ pub fn call_builtin(runtime: &mut Runtime, name: &str, args: Vec<Sequence>, ctx:
             if input.is_empty() {
                 return Ok(vec![Item::Bool(false)]);
             }
-            let re = build_regex(&pattern, &flags).map_err(|e| err("FORX0002", e))?;
+            let re = cached_regex(runtime, &pattern, &flags).map_err(|e| err("FORX0002", e))?;
             Ok(vec![Item::Bool(re.is_match(&input))])
         }
         "replace" => {
@@ -436,7 +459,7 @@ pub fn call_builtin(runtime: &mut Runtime, name: &str, args: Vec<Sequence>, ctx:
             if input.is_empty() {
                 return Ok(vec![Item::String(String::new())]);
             }
-            let re = build_regex(&pattern, &flags).map_err(|e| err("FORX0002", e))?;
+            let re = cached_regex(runtime, &pattern, &flags).map_err(|e| err("FORX0002", e))?;
             if re.is_match("") {
                 return Err(err("FORX0003", "replace pattern matches the zero-length string"));
             }
@@ -449,7 +472,7 @@ pub fn call_builtin(runtime: &mut Runtime, name: &str, args: Vec<Sequence>, ctx:
             if input.is_empty() {
                 return Ok(Vec::new());
             }
-            let re = build_regex(&pattern, &flags).map_err(|e| err("FORX0002", e))?;
+            let re = cached_regex(runtime, &pattern, &flags).map_err(|e| err("FORX0002", e))?;
             let parts: Vec<Item> = re.split(&input).map(|s| Item::String(s.to_string())).collect();
             Ok(parts)
         }
@@ -1608,6 +1631,30 @@ fn math_function(local: &str, args: &[Sequence]) -> XResult<Sequence> {
     Ok(vec![Item::Float(x)])
 }
 
+fn json_members_owned(args: Vec<Sequence>) -> Sequence {
+    let mut out = Vec::new();
+    let Some(mut sequence) = args.into_iter().next() else {
+        return out;
+    };
+    if sequence.is_empty() {
+        return out;
+    }
+    match sequence.swap_remove(0) {
+        Item::Object(props) => {
+            for (_, value) in props {
+                out.extend(value);
+            }
+        }
+        Item::Array(members) => {
+            for member in members {
+                out.extend(member);
+            }
+        }
+        other => out.push(other),
+    }
+    out
+}
+
 fn json_function(local: &str, args: &[Sequence], runtime: &mut Runtime, ctx: &EvalCtx) -> XResult<Sequence> {
     match local {
         "null" => Ok(vec![Item::Null]),
@@ -1629,22 +1676,7 @@ fn json_function(local: &str, args: &[Sequence], runtime: &mut Runtime, ctx: &Ev
             Ok(out)
         }
         "members" | "values" => {
-            let mut out = Vec::new();
-            match first(args, 0) {
-                Some(Item::Object(props)) => {
-                    for (_, v) in props {
-                        out.extend(v.clone());
-                    }
-                }
-                Some(Item::Array(members)) => {
-                    for m in members {
-                        out.extend(m.clone());
-                    }
-                }
-                Some(other) => out.push(other.clone()),
-                None => {}
-            }
-            Ok(out)
+            Ok(json_members_owned(vec![args.first().cloned().unwrap_or_default()]))
         }
         "size" => {
             let n = match first(args, 0) {

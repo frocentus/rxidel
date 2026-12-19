@@ -391,6 +391,39 @@ pub fn json_to_item(v: &serde_json::Value) -> Item {
     }
 }
 
+/// Consuming variant used by the input pipeline. It moves strings and keys
+/// out of serde_json's tree instead of cloning every field.
+pub fn json_to_item_owned(v: serde_json::Value) -> Item {
+    match v {
+        serde_json::Value::Null => Item::Null,
+        serde_json::Value::Bool(b) => Item::Bool(b),
+        serde_json::Value::Number(n) => {
+            if let Some(i) = n.as_i64() {
+                Item::Int(i)
+            } else if let Some(u) = n.as_u64() {
+                if u <= i64::MAX as u64 {
+                    Item::Int(u as i64)
+                } else {
+                    Item::Float(u as f64)
+                }
+            } else {
+                Item::Float(n.as_f64().unwrap_or(f64::NAN))
+            }
+        }
+        serde_json::Value::String(s) => Item::String(s),
+        serde_json::Value::Array(arr) => Item::Array(
+            arr.into_iter()
+                .map(|v| vec![json_to_item_owned(v)])
+                .collect(),
+        ),
+        serde_json::Value::Object(map) => Item::Object(
+            map.into_iter()
+                .map(|(k, v)| (k, vec![json_to_item_owned(v)]))
+                .collect(),
+        ),
+    }
+}
+
 /// Convert parsed JSON to the unified JSONiq value model used by Xidel.
 /// JSON `null` becomes the empty sequence (so `count($json(1))` is 0 for the
 /// first element of `[null, ...]`); explicit `jn:null()` remains an item.
@@ -421,6 +454,38 @@ pub fn json_to_sequence(v: &serde_json::Value) -> Sequence {
                 props.push((k.clone(), json_to_sequence(val)));
             }
             vec![Item::Object(props)]
+        }
+    }
+}
+
+/// Consuming unified-model conversion for freshly parsed input.
+pub fn json_to_sequence_owned(v: serde_json::Value) -> Sequence {
+    match v {
+        serde_json::Value::Null => Vec::new(),
+        serde_json::Value::Bool(b) => vec![Item::Bool(b)],
+        serde_json::Value::Number(n) => {
+            if let Some(i) = n.as_i64() {
+                vec![Item::Int(i)]
+            } else if let Some(u) = n.as_u64() {
+                if u <= i64::MAX as u64 {
+                    vec![Item::Int(u as i64)]
+                } else {
+                    vec![Item::Float(u as f64)]
+                }
+            } else {
+                vec![Item::Float(n.as_f64().unwrap_or(f64::NAN))]
+            }
+        }
+        serde_json::Value::String(s) => vec![Item::String(s)],
+        serde_json::Value::Array(arr) => {
+            vec![Item::Array(arr.into_iter().map(json_to_sequence_owned).collect())]
+        }
+        serde_json::Value::Object(map) => {
+            vec![Item::Object(
+                map.into_iter()
+                    .map(|(k, v)| (k, json_to_sequence_owned(v)))
+                    .collect(),
+            )]
         }
     }
 }

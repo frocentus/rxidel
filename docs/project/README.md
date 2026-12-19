@@ -27,7 +27,7 @@ how the Rust implementation is structured and how compatibility is measured.
 - Network (loopback mock): **37 / 37 (100.00%)**, with **0 known gaps**.
 - File module (portable temp workspace): **35 / 35 (100.00%)**, with **0 known gaps**.
 - Overall: **534 / 534 (100.00%)**, with **0 known gaps** and **0 unexpected active failures**.
-- Current test run: `cargo test` — 17 CLI integration tests, 15 documentation-example tests, 1 documentation-integrity test, 3 loopback-HTTP tests, 5 Stage 2 language tests, 5 Stage 3 HTTP/CLI/output tests, 16 Stage 4 pattern/template/file-module tests, 1 upstream-issue regression test, 2 compatibility test functions and 6 XML security tests (71 test functions total).
+- Current test run: `cargo test` — 17 CLI integration tests, 15 documentation-example tests, 1 documentation-integrity test, 3 loopback-HTTP tests, 5 Stage 2 language tests, 5 Stage 3 HTTP/CLI/output tests, 17 Stage 4 pattern/template/file-module/performance-regression tests, 1 upstream-issue regression test, 2 compatibility test functions and 6 XML security tests (72 test functions total).
 - Stage 3: request timeout, bounded retry rules, CA trust options, `--in-place`, configurable `--output-node-indent` width and four fixed network fixtures.
 - Stage 4: all 35 file-module cases pass, plus pattern semantics/commands, multipage catch/request-object cases and the related multipage/local features (Stage 4 closed at 25/37 network and 522/534 overall).
 - Network follow-up: the remaining 12 network cases were reassessed and fixed (request identity, bracket-scoped HTTP options, extended-string request fields, deterministic multipart serialization and node-aware final newlines); the corpus now matches 534/534 (100.00%) with no known gaps.
