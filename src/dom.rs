@@ -912,7 +912,7 @@ fn convert_handle(handle: &Handle, doc: &mut Document, parent: Option<NodeId>) -
             public_id,
             system_id,
         } => {
-            let id = doc.push_node(NodeKindTag::Doctype, &name.to_string(), "");
+            let id = doc.push_node(NodeKindTag::Doctype, name.as_ref(), "");
             doc.nodes[id].public_id = Some(public_id.to_string());
             doc.nodes[id].system_id = Some(system_id.to_string());
             if let Some(p) = parent {
@@ -947,8 +947,8 @@ fn convert_handle(handle: &Handle, doc: &mut Document, parent: Option<NodeId>) -
         NodeData::ProcessingInstruction { target, contents } => {
             let id = doc.push_node(
                 NodeKindTag::ProcessingInstruction,
-                &target.to_string(),
-                &contents.to_string(),
+                target.as_ref(),
+                contents.as_ref(),
             );
             if let Some(p) = parent {
                 doc.append_child(p, id);
@@ -1769,7 +1769,7 @@ pub fn strip_namespaces(doc: Arc<Document>) -> Arc<Document> {
                 .collect()
         })
         .collect();
-    for (node, keep) in d.nodes.iter_mut().zip(visible.into_iter()) {
+    for (node, keep) in d.nodes.iter_mut().zip(visible) {
         node.namespace = None;
         node.attrs = keep;
     }

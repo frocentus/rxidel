@@ -233,12 +233,10 @@ impl Runtime {
         }
     }
 
-    pub fn module_file_for(&self, prefix: Option<&str>, uri: &str) -> Option<String> {
+    pub fn module_file_for(&self, prefix: Option<&str>, _uri: &str) -> Option<String> {
         for (p, path) in &self.config.cli_modules {
-            if p.as_deref() == prefix || (p.is_some() && uri.contains("://")) {
-                if p.as_deref() == prefix {
-                    return Some(path.clone());
-                }
+            if p.as_deref() == prefix {
+                return Some(path.clone());
             }
         }
         if let Some((_, path)) = self.config.cli_modules.iter().find(|(p, _)| p.is_none()) {
@@ -376,6 +374,7 @@ impl Runtime {
         self.read_file_source(target, InputFormat::Auto, None)
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn parse_page_content(
         &mut self,
         content: String,
@@ -404,13 +403,11 @@ impl Runtime {
                 .as_deref()
                 .map(|s| s.to_ascii_lowercase().contains("json"))
                 .unwrap_or(false);
-            if (t.starts_with('{') || t.starts_with('['))
-                && (ct_json
-                    || ext.as_deref() == Some("json")
-                    || serde_json::from_str::<serde_json::Value>(t).is_ok())
+            if ct_json
+                || ((t.starts_with('{') || t.starts_with('['))
+                    && (ext.as_deref() == Some("json")
+                        || serde_json::from_str::<serde_json::Value>(t).is_ok()))
             {
-                actual = InputFormat::Json;
-            } else if ct_json {
                 actual = InputFormat::Json;
             } else if t.starts_with('<') {
                 if t.to_ascii_lowercase().starts_with("<!doctype html")

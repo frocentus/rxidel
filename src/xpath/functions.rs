@@ -36,7 +36,7 @@ fn err(code: &str, msg: impl Into<String>) -> XError {
     XError::new(code, msg)
 }
 
-fn first<'a>(args: &'a [Sequence], i: usize) -> Option<&'a Item> {
+fn first(args: &[Sequence], i: usize) -> Option<&Item> {
     args.get(i).and_then(|s| s.first())
 }
 
@@ -532,7 +532,7 @@ pub fn call_builtin(runtime: &mut Runtime, name: &str, args: Vec<Sequence>, ctx:
             let picture = s_arg(&args, 1);
             Ok(vec![Item::String(format_number_picture(n, &picture))])
         }
-        "format-integer" => Ok(vec![Item::String(format!("{}", s_arg(&args, 0)))]),
+        "format-integer" => Ok(vec![Item::String(s_arg(&args, 0))]),
 
         // ---- numbers ----
         "int" => {
@@ -2723,6 +2723,7 @@ fn file_function(local: &str, args: &[Sequence], _runtime: &mut Runtime) -> XRes
                     as u64;
                 let mut f = fs::OpenOptions::new()
                     .create(true)
+                    .truncate(false)
                     .read(true)
                     .write(true)
                     .open(&path)
@@ -2778,7 +2779,11 @@ fn file_function(local: &str, args: &[Sequence], _runtime: &mut Runtime) -> XRes
         "size" => {
             let path = one_path(args, local)?;
             let meta = fs::metadata(&path).map_err(|e| err("FODC0002", e.to_string()))?;
-            Ok(vec![Item::Int(meta.len() as i64)])
+            // Metadata::len() is the directory inode size on Unix (commonly
+            // 4096), not the size of a regular file. EXPath file:size is 0 for
+            // directories; keep that behaviour on every platform.
+            let size = if meta.is_dir() { 0 } else { meta.len() };
+            Ok(vec![Item::Int(size as i64)])
         }
         "last-modified" => {
             let path = one_path(args, local)?;
@@ -2866,7 +2871,13 @@ fn file_function(local: &str, args: &[Sequence], _runtime: &mut Runtime) -> XRes
         "dir-separator" => Ok(vec![Item::String(std::path::MAIN_SEPARATOR.to_string())]),
         "path-separator" => Ok(vec![Item::String(if cfg!(windows) { ";" } else { ":" }.into())]),
         "line-separator" => Ok(vec![Item::String(if cfg!(windows) { "\r\n" } else { "\n" }.into())]),
-        "temp-dir" => Ok(vec![Item::String(std::env::temp_dir().to_string_lossy().to_string())]),
+        "temp-dir" => {
+            let mut temp = std::env::temp_dir().to_string_lossy().to_string();
+            if !temp.ends_with('/') && !temp.ends_with('\\') {
+                temp.push(std::path::MAIN_SEPARATOR);
+            }
+            Ok(vec![Item::String(temp)])
+        }
         "current-dir" => Ok(vec![Item::String(
             std::env::current_dir().map(|d| d.to_string_lossy().to_string()).unwrap_or_default(),
         )]),

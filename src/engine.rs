@@ -22,6 +22,7 @@ use crate::xpath::parser::{
 };
 
 #[derive(Clone, Debug)]
+#[derive(Default)]
 pub struct EngineOptions {
     pub allow_repetitions: bool,
     pub silent: bool,
@@ -29,18 +30,8 @@ pub struct EngineOptions {
     pub print_received_headers: bool,
 }
 
-impl Default for EngineOptions {
-    fn default() -> Self {
-        EngineOptions {
-            allow_repetitions: false,
-            silent: false,
-            verbose: false,
-            print_received_headers: false,
-        }
-    }
-}
-
 #[derive(Clone)]
+#[allow(clippy::large_enum_variant)]
 pub enum CompiledKind {
     Expr(Expr),
     Css(SelectorList),
@@ -115,7 +106,7 @@ impl Engine {
         }
         let forbid = self.literals_forbidden();
         let options = self.parse_options_for(kind);
-        let result = compile_expression(
+        compile_expression(
             kind,
             expr,
             &self.runtime.config.json_mode,
@@ -123,8 +114,7 @@ impl Engine {
             options,
             &self.runtime.config.cli_namespaces,
             self.runtime.config.no_extended_json,
-        );
-        result
+        )
     }
 
     fn parse_options_for(&self, _kind: ExtractKind) -> ParseOptions {
@@ -261,6 +251,7 @@ impl Engine {
         Ok(yielded)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn process_context_data(
         &mut self,
         program: &Program,

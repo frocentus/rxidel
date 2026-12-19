@@ -78,6 +78,7 @@ pub struct DownloadSpec {
 }
 
 #[derive(Clone, Debug)]
+#[allow(clippy::large_enum_variant)]
 pub enum WorkItem {
     Input(InputSpec),
     Extract(ExtractSpec),
@@ -89,6 +90,7 @@ pub enum WorkItem {
 /// A data source can be a fetched input or a nested processing context whose
 /// processed/followed pages are yielded to its parent.
 #[derive(Clone, Debug)]
+#[allow(clippy::large_enum_variant)]
 pub enum DataSource {
     Input(InputSpec),
     Context(usize),
@@ -296,7 +298,7 @@ pub fn build_program(items: Vec<WorkItem>) -> Program {
     // Wrap command lines like `-e query data1 data2...` into
     // `data1 data2... -e query`.
     let current = builder.current;
-    if let Some(root) = builder.contexts.get(0) {
+    if let Some(root) = builder.contexts.first() {
         if root.parent.is_none()
             && root.next_sibling == Some(current)
             && root.data_sources.is_empty()

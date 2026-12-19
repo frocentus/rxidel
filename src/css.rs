@@ -610,10 +610,10 @@ impl ComplexSelector {
         }
         let comb = self.parts[idx].0;
         match comb {
-            Combinator::Child => match node.parent() {
-                Some(p) if p.is_element() && self.match_from(idx - 1, &p, scope) => true,
-                _ => false,
-            },
+            Combinator::Child => matches!(
+                node.parent(),
+                Some(p) if p.is_element() && self.match_from(idx - 1, &p, scope)
+            ),
             Combinator::Descendant => {
                 let mut cur = node.parent();
                 while let Some(p) = cur {
@@ -704,7 +704,7 @@ impl SimpleSelector {
                 };
                 let unequal = |a: &str, b: &str| {
                     if *case_insensitive {
-                        a.to_ascii_lowercase() != b.to_ascii_lowercase()
+                        !a.eq_ignore_ascii_case(b)
                     } else {
                         a != b
                     }
@@ -785,8 +785,7 @@ impl PseudoClass {
                 let name = node.local_name();
                 elements_of_parent(node)
                     .into_iter()
-                    .filter(|n| n.local_name() == name)
-                    .last()
+                    .rfind(|n| n.local_name() == name)
                     .map(|n| n == *node)
                     .unwrap_or(false)
             }

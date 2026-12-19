@@ -81,6 +81,7 @@ fn header<'a>(headers: &'a [(String, String)], name: &str) -> &'a str {
         .unwrap_or("")
 }
 
+#[allow(clippy::type_complexity)]
 fn read_request(
     stream: &mut TcpStream,
 ) -> std::io::Result<(String, String, Vec<(String, String)>, Vec<u8>)> {

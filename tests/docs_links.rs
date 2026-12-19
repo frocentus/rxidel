@@ -74,10 +74,8 @@ fn heading_anchors(path: &Path) -> BTreeSet<String> {
             Some(rest)
         } else if let Some(rest) = trimmed.strip_prefix("##") {
             Some(rest)
-        } else if let Some(rest) = trimmed.strip_prefix('#') {
-            Some(rest)
         } else {
-            None
+            trimmed.strip_prefix('#')
         };
         if let Some(text) = heading {
             anchors.insert(slugify_heading(text));

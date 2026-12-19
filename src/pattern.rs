@@ -19,6 +19,7 @@ pub struct Pattern {
 }
 
 #[derive(Clone, Debug)]
+#[allow(clippy::large_enum_variant)]
 pub enum PatNode {
     Element(PatElement),
     Marker { expr: Expr },
@@ -103,6 +104,7 @@ pub enum PatAttrValue {
 }
 
 #[derive(Clone, Debug)]
+#[allow(clippy::large_enum_variant)]
 pub enum PatTextPart {
     Static(String),
     Marker(Expr),
@@ -1385,7 +1387,6 @@ fn match_siblings_replay(
         None => siblings
             .into_iter()
             .enumerate()
-            .map(|(idx, node)| (idx, node))
             .collect(),
     };
     if children

@@ -843,7 +843,7 @@ impl Runtime {
                                 .map(Item::Node)
                                 .collect::<Sequence>()
                         }
-                        other => json_step_candidates(&[other.clone()], step),
+                        other => json_step_candidates(std::slice::from_ref(other), step),
                     };
                     let filtered = if step.predicates.is_empty() {
                         axis_candidates
@@ -891,6 +891,7 @@ impl Runtime {
     // FLWOR and quantified expressions
     // -----------------------------------------------------------------
 
+    #[allow(clippy::type_complexity)]
     fn eval_flwor(&mut self, clauses: &[FlworClause], return_expr: &Expr, ctx: &EvalCtx) -> XResult<Sequence> {
         #[derive(Clone)]
         struct Tuple {
@@ -2167,19 +2168,24 @@ fn json_children(item: &Item) -> Vec<Item> {
 fn lookup_single(base: &Item, key: &LookupKey, out: &mut Vec<Item>) {
     match (base, key) {
         (Item::Object(props), LookupKey::Name(n)) => {
-            if let Some(v) = object_get(props, n) {
-                out.extend(v.clone());
-            }
+            out.extend(object_get(props, n).into_iter().flatten().cloned());
         }
         (Item::Object(props), LookupKey::Integer(i)) => {
-            if let Some(v) = object_get(props, &i.to_string()) {
-                out.extend(v.clone());
-            }
+            out.extend(
+                object_get(props, &i.to_string())
+                    .into_iter()
+                    .flatten()
+                    .cloned(),
+            );
         }
         (Item::Array(members), LookupKey::Integer(i)) => {
-            if *i >= 1 && (*i as usize) <= members.len() {
-                out.extend(members[*i as usize - 1].clone());
-            }
+            out.extend(
+                array_index(*i, members.len())
+                    .and_then(|index| members.get(index))
+                    .into_iter()
+                    .flatten()
+                    .cloned(),
+            );
         }
         _ => {}
     }
@@ -2227,12 +2233,20 @@ fn lookup_owned(base: Item, key: &LookupKey, out: &mut Vec<Item>) {
             }
         }
         (Item::Array(mut members), LookupKey::Integer(index)) => {
-            if *index >= 1 && (*index as usize) <= members.len() {
-                out.extend(members.swap_remove(*index as usize - 1));
-            }
+            out.extend(take_array_member(&mut members, *index).into_iter().flatten());
         }
         _ => {}
     }
+}
+
+fn array_index(index: i64, length: usize) -> Option<usize> {
+    let index = usize::try_from(index).ok()?.checked_sub(1)?;
+    (index < length).then_some(index)
+}
+
+fn take_array_member(members: &mut Vec<Sequence>, index: i64) -> Option<Sequence> {
+    let index = array_index(index, members.len())?;
+    Some(members.swap_remove(index))
 }
 
 fn lookup_key_into(base: &Item, key: &LookupKey, out: &mut Vec<Item>) {

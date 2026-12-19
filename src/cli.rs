@@ -25,6 +25,7 @@ pub struct Cli {
     pub http_defaults: RequestOptions,
 }
 
+#[allow(clippy::large_enum_variant)]
 pub enum CliOutcome {
     Run(Cli),
     Version(String),
@@ -830,17 +831,19 @@ pub fn parse_cli(cli_args: &[String]) -> Result<CliOutcome, String> {
                             None => st.http.post_data = Some(rest.to_string()),
                         }
                         st.post_consumed = false;
-                    } else if st.http.post_data.is_none() || st.post_consumed {
+                    } else if st.post_consumed {
                         st.http.post_data = Some(v);
                         st.post_consumed = false;
-                    } else {
-                        let p = st.http.post_data.as_mut().unwrap();
+                    } else if let Some(p) = st.http.post_data.as_mut() {
                         if p.is_empty() {
                             *p = v;
                         } else {
                             p.push('&');
                             p.push_str(&v);
                         }
+                    } else {
+                        st.http.post_data = Some(v);
+                        st.post_consumed = false;
                     }
                 }
                 "form" => {
@@ -1136,17 +1139,9 @@ pub fn parse_cli(cli_args: &[String]) -> Result<CliOutcome, String> {
         if arg.starts_with('-') && arg.len() > 1 && arg != "-" {
             let chars: Vec<char> = arg[1..].chars().collect();
             let ch = chars[0];
-            let mut inline_short = if chars.len() > 1 {
-                Some(chars[1..].iter().collect::<String>())
-            } else {
-                None
-            };
+            let mut inline_short = (chars.len() > 1).then(|| chars[1..].iter().collect::<String>());
             if let Some(v) = inline_short.take() {
-                if v.starts_with('=') {
-                    inline_short = Some(v[1..].to_string());
-                } else {
-                    inline_short = Some(v);
-                }
+                inline_short = Some(v.strip_prefix('=').unwrap_or(&v).to_string());
             }
             match ch {
                 'h' => return Ok(CliOutcome::Help(help_text())),
@@ -1187,17 +1182,19 @@ pub fn parse_cli(cli_args: &[String]) -> Result<CliOutcome, String> {
                             None => st.http.post_data = Some(rest.to_string()),
                         }
                         st.post_consumed = false;
-                    } else if st.http.post_data.is_none() || st.post_consumed {
+                    } else if st.post_consumed {
                         st.http.post_data = Some(v);
                         st.post_consumed = false;
-                    } else {
-                        let p = st.http.post_data.as_mut().unwrap();
+                    } else if let Some(p) = st.http.post_data.as_mut() {
                         if p.is_empty() {
                             *p = v;
                         } else {
                             p.push('&');
                             p.push_str(&v);
                         }
+                    } else {
+                        st.http.post_data = Some(v);
+                        st.post_consumed = false;
                     }
                 }
                 'F' => {

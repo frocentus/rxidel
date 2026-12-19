@@ -80,6 +80,7 @@ pub struct Param {
 }
 
 #[derive(Clone, Debug)]
+#[allow(clippy::large_enum_variant)]
 pub enum FunctionKind {
     Closure {
         params: Vec<Param>,
@@ -116,6 +117,7 @@ impl FunctionValue {
 }
 
 #[derive(Clone, Debug)]
+#[allow(clippy::large_enum_variant)]
 pub enum CtorPart {
     Text(String),
     Expr(Expr),
@@ -158,6 +160,7 @@ pub enum NodeCtor {
 }
 
 #[derive(Clone, Debug)]
+#[allow(clippy::large_enum_variant)]
 pub enum Expr {
     Empty,
     ContextItem,

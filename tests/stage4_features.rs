@@ -769,6 +769,24 @@ fn repeated_regex_cache_and_json_member_extraction_stay_correct() {
 #[test]
 fn file_module_raw_bytes_append_offsets_and_paths() {
     let dir = tmp_dir("files");
+    let nested = dir.join("nested");
+    fs::create_dir_all(&nested).expect("create nested directory");
+    assert_stdout(
+        &run(&[
+            "--xquery",
+            &format!("file:size('{}')", query_path(&nested)),
+        ]),
+        "0\n",
+    );
+    let temp_out = run(&["--xquery", "file:temp-dir()"]);
+    assert!(temp_out.status.success(), "stderr: {}", stderr(&temp_out));
+    let temp_value = stdout(&temp_out);
+    let temp_path = temp_value.trim_end_matches('\n');
+    assert!(
+        temp_path.ends_with(std::path::MAIN_SEPARATOR),
+        "file:temp-dir() must end with the native path separator: {:?}",
+        temp_value
+    );
     let latin1 = dir.join("latin1");
     fs::write(&latin1, [b'a', 0xE4, 0xF6, 0xFC]).expect("write Latin-1 file");
     let query = format!("file:read-text('{}')", query_path(&latin1));

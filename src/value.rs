@@ -599,10 +599,7 @@ pub fn compare_items(a: &Item, b: &Item) -> Ordering {
             clever_compare(sa, sb)
         }
         (Item::String(s), Item::Bool(b)) | (Item::Bool(b), Item::String(s)) => {
-            let bb = match s.trim().to_ascii_lowercase().as_str() {
-                "true" | "1" => true,
-                _ => false,
-            };
+            let bb = matches!(s.trim().to_ascii_lowercase().as_str(), "true" | "1");
             let ordering = bb.cmp(b);
             if matches!(a, Item::String(_)) {
                 ordering
@@ -752,13 +749,7 @@ pub fn atomize(seq: &Sequence) -> Result<Sequence, String> {
     for it in seq {
         match it {
             Item::Node(n) => {
-                if n.is_attribute() {
-                    out.push(Item::String(n.string_value()));
-                } else if n.is_document() || n.is_element() {
-                    out.push(Item::String(n.string_value()));
-                } else {
-                    out.push(Item::String(n.string_value()));
-                }
+                out.push(Item::String(n.string_value()));
             }
             Item::Array(members) => {
                 for m in members {

@@ -774,11 +774,8 @@ impl<'a> Parser<'a> {
                     }
                     depth -= 1;
                 }
-                Tok::LBrace => {
-                    if depth == 0 {
-                        break;
-                    }
-                }
+                Tok::LBrace if depth == 0 => break,
+                Tok::LBrace => {}
                 _ => {}
             }
             end = t.end;
@@ -1695,21 +1692,20 @@ impl<'a> Parser<'a> {
         let mut expr = self.parse_path()?;
         while self.eat_tok(&Tok::Arrow)? {
             // Arrow function specifier: QName or variable or parenthesized expr.
-            let spec: Expr;
             let t = self.peek()?;
-            if t.kind == Tok::Dollar {
+            let spec = if t.kind == Tok::Dollar {
                 self.advance()?;
                 let name = self.parse_qname()?;
-                spec = Expr::Var(name);
+                Expr::Var(name)
             } else if matches!(t.kind, Tok::Name(_)) {
                 let name = self.parse_qname()?;
-                spec = Expr::FunctionCall {
+                Expr::FunctionCall {
                     name,
                     args: Vec::new(),
-                };
+                }
             } else if t.kind == Tok::LParen {
                 self.advance()?;
-                spec = self.parse_expr()?;
+                let spec = self.parse_expr()?;
                 self.expect_tok(&Tok::RParen)?;
                 // spec is the target function followed by its argument list:
                 // grouped as (f) gives a function item, then args follow.
@@ -1740,7 +1736,7 @@ impl<'a> Parser<'a> {
                     "expected a function name after `=>` but found {}",
                     t.kind.describe()
                 ));
-            }
+            };
             let mut args = if self.at(&Tok::LParen)? {
                 self.parse_args()?
             } else {
@@ -1906,10 +1902,7 @@ impl<'a> Parser<'a> {
             }
             Tok::Name(_) => {
                 let t1 = self.peek_ahead(1)?;
-                if t1.kind == Tok::LParen || t1.kind == Tok::Hash {
-                    return Ok(true);
-                }
-                Ok(false)
+                Ok(t1.kind == Tok::LParen || t1.kind == Tok::Hash)
             }
             _ => Ok(false),
         }
