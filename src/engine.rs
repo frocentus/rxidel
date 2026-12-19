@@ -563,7 +563,10 @@ impl Engine {
                         .map_err(|e| format!("follow pattern error: {}", e))?;
                     items.extend(outcome.values);
                     for (name, value) in outcome.vars {
-                        if name == "_follow" {
+                        let included = follow.include.is_empty()
+                            || follow.include.iter().any(|wanted| wanted == &name);
+                        let excluded = follow.exclude.iter().any(|ignored| ignored == &name);
+                        if included && !excluded {
                             items.extend(value);
                         }
                     }
@@ -1241,6 +1244,7 @@ fn filter_events(events: &[PatEvent], exclude: &[String], include: &[String]) ->
 }
 
 pub(crate) fn apply_request_object(opts: &mut RequestOptions, props: &[(String, Sequence)]) {
+    let mut multipart = false;
     for (k, v) in props {
         let first_str = v.first().map(|i| i.string_value()).unwrap_or_default();
         match k.as_str() {
@@ -1289,6 +1293,11 @@ pub(crate) fn apply_request_object(opts: &mut RequestOptions, props: &[(String, 
             }
             "ca-certificate" | "ca_certificate" => opts.ca_certificate = Some(first_str),
             "ca-directory" | "ca_directory" => opts.ca_directory = Some(first_str),
+            "type" => {
+                if first_str.to_ascii_lowercase().contains("multipart") {
+                    multipart = true;
+                }
+            }
             "form" => {
                 if let Some(Item::Object(entries)) = v.first() {
                     for (fk, fv) in entries {
@@ -1303,6 +1312,19 @@ pub(crate) fn apply_request_object(opts: &mut RequestOptions, props: &[(String, 
                 }
             }
             _ => {}
+        }
+    }
+    if multipart && opts.form.is_empty() {
+        if let Some(data) = opts.post_data.take() {
+            for (name, value) in url::form_urlencoded::parse(data.as_bytes()) {
+                opts.form.push(crate::http::FormField {
+                    name: name.into_owned(),
+                    value: value.into_owned(),
+                    is_file: false,
+                    filename: None,
+                    content_type: None,
+                });
+            }
         }
     }
 }

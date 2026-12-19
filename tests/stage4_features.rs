@@ -38,6 +38,26 @@ fn run_with_stdin(args: &[&str], stdin_data: Option<&str>) -> Output {
     child.wait_with_output().expect("wait for rxidel")
 }
 
+fn run_with_stdin_bytes(args: &[&str], stdin_data: &[u8]) -> Output {
+    let mut child = Command::new(bin())
+        .args(args)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .stdin(Stdio::piped())
+        .env_remove("XIDEL_OPTIONS")
+        .env("NO_PROXY", "127.0.0.1,localhost")
+        .env("no_proxy", "127.0.0.1,localhost")
+        .spawn()
+        .expect("spawn rxidel");
+    child
+        .stdin
+        .take()
+        .expect("stdin pipe")
+        .write_all(stdin_data)
+        .expect("write stdin bytes");
+    child.wait_with_output().expect("wait for rxidel")
+}
+
 fn run(args: &[&str]) -> Output {
     run_with_stdin(args, None)
 }
@@ -213,8 +233,9 @@ fn handle_echo(mut stream: TcpStream) -> std::io::Result<()> {
             .unwrap_or("")
     };
     let response_body = format!(
-        "<echo><method>{}</method><body>{}</body><xtest>{}</xtest><xcli>{}</xcli></echo>",
+        "<echo><method>{}</method><content-type>{}</content-type><body>{}</body><xtest>{}</xtest><xcli>{}</xcli></echo>",
         xml_escape(&method),
+        xml_escape(header("content-type")),
         xml_escape(&String::from_utf8_lossy(&body)),
         xml_escape(header("x-test")),
         xml_escape(header("x-cli"))
@@ -360,6 +381,197 @@ fn multipage_page_headers_post_values_and_cli_http_inheritance() {
             "$got",
         ]),
         "POST|a=1&b=2|hello|yes\n",
+    );
+}
+
+#[test]
+fn multipage_variable_value_is_a_literal_string() {
+    for value in ["hello", "hello world"] {
+        let template = format!(
+            r#"<action><variable name="v" value="{}"/><s>out := $v</s></action>"#,
+            value
+        );
+        assert_stdout(
+            &run(&[
+                "--extract-kind=multipage",
+                "--extract",
+                &template,
+                "--xquery",
+                "$out",
+            ]),
+            &format!("{}\n", value),
+        );
+    }
+    // The literal value stays a string; arithmetic still converts it using
+    // the normal weak-typing rules used by Xidel.
+    assert_stdout(
+        &run(&[
+            "--extract-kind=multipage",
+            "--extract",
+            r#"<action><variable name="v" value="2"/><s>out := $v + 1</s></action>"#,
+            "--xquery",
+            "$out",
+        ]),
+        "3\n",
+    );
+}
+
+#[test]
+fn clear_log_removes_variable_not_only_history() {
+    assert_stdout(
+        &run(&[
+            "-e",
+            r#"a:=1, x:clear-log("a"), result := x:get("a", 99)"#,
+        ]),
+        "result := 99\n",
+    );
+    assert_stdout(
+        &run(&[
+            "-e",
+            r#"a:=1, b:=2, x:clear-log(), result := (x:get("a", 91), x:get("b", 92))"#,
+        ]),
+        "result := 91\n92\n",
+    );
+}
+
+#[test]
+fn follow_pattern_assignments_honor_exclude_and_include() {
+    let dir = tmp_dir("follow-pattern");
+    fs::write(
+        dir.join("index.html"),
+        r#"<html><body><a href="a.html">A</a><a href="b.html">B</a></body></html>"#,
+    )
+    .expect("write index");
+    fs::write(
+        dir.join("a.html"),
+        "<html><head><title>A</title></head><body>A</body></html>",
+    )
+    .expect("write a");
+    fs::write(
+        dir.join("b.html"),
+        "<html><head><title>B</title></head><body>B</body></html>",
+    )
+    .expect("write b");
+    let index = dir.join("index.html").to_string_lossy().to_string();
+    let pattern = "<a>{link:=@href}</a>*";
+    assert_stdout(
+        &run(&[&index, "-f", pattern, "-e", "//title"]),
+        "A\nB\n",
+    );
+    assert_stdout(
+        &run(&[
+            "--follow-exclude",
+            "link",
+            &index,
+            "-f",
+            pattern,
+            "-e",
+            "//title",
+        ]),
+        "",
+    );
+    assert_stdout(
+        &run(&[
+            "--follow-include",
+            "link",
+            &index,
+            "-f",
+            pattern,
+            "-e",
+            "//title",
+        ]),
+        "A\nB\n",
+    );
+    assert_stdout(
+        &run(&[
+            "--follow-include",
+            "other",
+            &index,
+            "-f",
+            pattern,
+            "-e",
+            "//title",
+        ]),
+        "",
+    );
+}
+
+#[test]
+fn form_multipart_enctype_sends_multipart_request() {
+    let server = EchoServer::start();
+    let form = format!(
+        r#"<form action="{}" method="POST" enctype="multipart/form-data"><input name="title" value="hello"></form>"#,
+        server.url()
+    );
+    let out = run(&[&form, "-f", "form(//form)", "-e", "//content-type, //body"]);
+    assert!(out.status.success(), "stderr: {}", stderr(&out));
+    let body = stdout(&out);
+    assert!(
+        body.contains("multipart/form-data; boundary="),
+        "expected multipart content type, got: {}",
+        body
+    );
+    assert!(
+        body.contains("Content-Disposition: form-data; name=\"title\""),
+        "expected named form-data part, got: {}",
+        body
+    );
+    assert!(body.contains("hello"), "missing field value: {}", body);
+}
+
+#[test]
+fn output_and_stdin_encoding_and_piped_read() {
+    let out = run(&["--output-encoding", "utf-16le", "-e", r#""München""#]);
+    let expected: Vec<u8> = "München\n"
+        .encode_utf16()
+        .flat_map(|unit| unit.to_le_bytes())
+        .collect();
+    assert_stdout_bytes(&out, &expected);
+
+    let stdin_utf16: Vec<u8> = "Hello from UTF-16"
+        .encode_utf16()
+        .flat_map(|unit| unit.to_le_bytes())
+        .collect();
+    assert_stdout(
+        &run_with_stdin_bytes(
+            &["--stdin-encoding", "utf-16le", "-", "-e", "string(.)"],
+            &stdin_utf16,
+        ),
+        "Hello from UTF-16\n",
+    );
+
+    assert_stdout(
+        &run_with_stdin(&["-e", "read()"], Some("line-from-pipe\n")),
+        "line-from-pipe\n",
+    );
+    assert_stdout(
+        &run_with_stdin(&["-e", "read(), read()"], Some("first\nsecond\n")),
+        "first\nsecond\n",
+    );
+}
+
+#[test]
+fn printed_json_format_and_print_variables_final() {
+    assert_stdout(
+        &run(&["--printed-json-format", "compact", "-e", r#"{"a": [1, 2]}"#]),
+        "{\"a\": [1, 2]}\n",
+    );
+    assert_stdout(
+        &run(&["--printed-json-format", "pretty", "-e", r#"{"a": [1, 2]}"#]),
+        "{\n  \"a\": [1, 2]\n}\n",
+    );
+    assert_stdout(
+        &run(&["--print-variables", "final", "-e", "x:=1, x:=2"]),
+        "x := 2\n",
+    );
+    assert_stdout(
+        &run(&[
+            "--print-variables",
+            "condensed-log",
+            "-e",
+            "x:=1, x:=2",
+        ]),
+        "x := 1\nx := 2\n",
     );
 }
 

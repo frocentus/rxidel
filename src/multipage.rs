@@ -708,19 +708,25 @@ impl<'a> Runner<'a> {
                 return Ok(());
             }
         }
-        let src = node
-            .attr_ci("value")
-            .filter(|value| !value.is_empty())
-            .map(|value| value.to_string())
-            .unwrap_or_else(|| node.string_value());
-        let c = self.focus_ctx(ctx, current);
-        let expr = parse_query(&src).map_err(|e| format!("template variable parse error: {}", e))?;
-        let base = self.rt.assignment_log.len();
-        let seq = self
-            .rt
-            .eval_expr(&expr, &c)
-            .map_err(|e| format!("template variable error: {}", e))?;
-        let _ = self.rt.assignment_log.split_off(base);
+        // Xidel's value attribute is a literal string. Only the element's
+        // text content is evaluated as an XPath/XQuery expression. Treating
+        // value="hello" as an expression selects a nonexistent <hello> child
+        // instead of producing the string "hello".
+        let seq = if let Some(value) = node.attr_ci("value") {
+            vec![Item::String(value.to_string())]
+        } else {
+            let src = node.string_value();
+            let c = self.focus_ctx(ctx, current);
+            let expr =
+                parse_query(&src).map_err(|e| format!("template variable parse error: {}", e))?;
+            let base = self.rt.assignment_log.len();
+            let evaluated = self
+                .rt
+                .eval_expr(&expr, &c)
+                .map_err(|e| format!("template variable error: {}", e))?;
+            let _ = self.rt.assignment_log.split_off(base);
+            evaluated
+        };
         self.rt.set_global(&name, seq);
         Ok(())
     }

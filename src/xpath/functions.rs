@@ -1120,8 +1120,19 @@ pub fn call_builtin(runtime: &mut Runtime, name: &str, args: Vec<Sequence>, ctx:
             }
         }
         "read" => {
-            let mut line = String::new();
-            let _ = std::io::stdin().read_line(&mut line);
+            let mut line = if let Some(buffer) = runtime.stdin_read_buffer.as_mut() {
+                let end = buffer
+                    .find('\n')
+                    .map(|index| index + 1)
+                    .unwrap_or(buffer.len());
+                let line = buffer[..end].to_string();
+                buffer.drain(..end);
+                line
+            } else {
+                let mut line = String::new();
+                let _ = std::io::stdin().read_line(&mut line);
+                line
+            };
             while line.ends_with('\n') || line.ends_with('\r') {
                 line.pop();
             }
@@ -1219,11 +1230,22 @@ fn xidel_prefixed(local: &str, args: &[Sequence], runtime: &mut Runtime, ctx: &E
         }
         "clear-log" => {
             if args.is_empty() || args[0].is_empty() {
+                let names: std::collections::BTreeSet<String> = runtime
+                    .history
+                    .keys()
+                    .chain(runtime.log_entries.iter().map(|(name, _)| name))
+                    .chain(runtime.assignment_log.iter().map(|(name, _)| name))
+                    .cloned()
+                    .collect();
+                for name in names {
+                    runtime.globals.remove(&name);
+                }
                 runtime.history.clear();
                 runtime.log_entries.clear();
                 runtime.assignment_log.clear();
             } else {
                 let name = s_arg(args, 0);
+                runtime.globals.remove(&name);
                 runtime.history.remove(&name);
                 runtime.log_entries.retain(|(n, _)| *n != name);
                 runtime.assignment_log.retain(|(n, _)| *n != name);

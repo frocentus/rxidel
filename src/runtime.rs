@@ -28,6 +28,9 @@ pub struct RuntimeConfig {
     pub module_paths: Vec<String>,
     pub cli_modules: Vec<(Option<String>, String)>,
     pub stdin_content: Option<String>,
+    /// Decoded stdin reserved for the expression-level `read()` builtin.
+    /// It is absent when stdin supplied the query or a request option.
+    pub stdin_read_content: Option<String>,
     /// Input format used for followed pages when the target does not specify
     /// its own `input-format` property.
     pub input_format: InputFormat,
@@ -57,6 +60,7 @@ impl Default for RuntimeConfig {
             module_paths: Vec::new(),
             cli_modules: Vec::new(),
             stdin_content: None,
+            stdin_read_content: None,
             input_format: InputFormat::Auto,
             raw_args: Vec::new(),
             debug: false,
@@ -133,10 +137,12 @@ pub struct Runtime {
     pub current_template: Option<std::sync::Arc<crate::multipage::Template>>,
     pub current_template_base: Option<String>,
     pub query_base_dir: Option<String>,
+    pub stdin_read_buffer: Option<String>,
 }
 
 impl Runtime {
     pub fn new(config: RuntimeConfig) -> Runtime {
+        let stdin_read_buffer = config.stdin_read_content.clone();
         let mut rt = Runtime {
             globals: HashMap::new(),
             assignment_log: Vec::new(),
@@ -156,6 +162,7 @@ impl Runtime {
             current_template: None,
             current_template_base: None,
             query_base_dir: None,
+            stdin_read_buffer,
         };
         // Command line / environment variables.
         let cli_vars = rt.config.cli_variables.clone();

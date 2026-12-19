@@ -531,6 +531,24 @@ fn read_extract_file(path: &str) -> Result<String, String> {
     std::fs::read_to_string(path).map_err(|e| format!("cannot read extract file `{}`: {}", path, e))
 }
 
+/// Locate --stdin-encoding before stdin is decoded. Option parsing needs the
+/// decoded stdin for `-e -`, request bodies and the implicit input page, so
+/// the encoding cannot wait until the normal option loop reaches the flag.
+fn prescan_stdin_encoding(args: &[String]) -> Option<String> {
+    let mut encoding = None;
+    let mut i = 0;
+    while i < args.len() {
+        if let Some(value) = args[i].strip_prefix("--stdin-encoding=") {
+            encoding = Some(value.to_string());
+        } else if args[i] == "--stdin-encoding" && i + 1 < args.len() {
+            encoding = Some(args[i + 1].clone());
+            i += 1;
+        }
+        i += 1;
+    }
+    encoding
+}
+
 pub fn parse_cli(cli_args: &[String]) -> Result<CliOutcome, String> {
     let mut args: Vec<String> = Vec::new();
     if let Ok(env_opts) = std::env::var("XIDEL_OPTIONS") {
@@ -543,11 +561,12 @@ pub fn parse_cli(cli_args: &[String]) -> Result<CliOutcome, String> {
 
     // Read piped stdin once.  It is used for `-e -`, explicit `-` inputs and
     // as an implicit first input when data is piped and no `-` was named.
+    let stdin_encoding = prescan_stdin_encoding(&args);
     let mut stdin_content: Option<String> = None;
     if !std::io::stdin().is_terminal() {
         let mut bytes = Vec::new();
         if std::io::stdin().read_to_end(&mut bytes).is_ok() && !bytes.is_empty() {
-            stdin_content = Some(decode_body(&bytes, None, None));
+            stdin_content = Some(decode_body(&bytes, None, stdin_encoding.as_deref()));
         }
     }
 
@@ -912,7 +931,15 @@ pub fn parse_cli(cli_args: &[String]) -> Result<CliOutcome, String> {
                     st.output.default_variable_name = v;
                 }
                 "print-variables" => {
-                    let _ = take_value(&args, &mut i, inline, &name)?;
+                    let v = take_value(&args, &mut i, inline, &name)?;
+                    let normalized = v.trim().to_ascii_lowercase();
+                    if !matches!(normalized.as_str(), "log" | "final" | "condensed-log") {
+                        return Err(format!(
+                            "unknown print-variables mode `{}` (expected log, final or condensed-log)",
+                            v
+                        ));
+                    }
+                    st.output.print_variables = normalized;
                 }
                 "print-type-annotations" => {
                     st.output.print_type_annotations = true;
@@ -1254,12 +1281,18 @@ pub fn parse_cli(cli_args: &[String]) -> Result<CliOutcome, String> {
     }
     let program = build_program(items);
 
+    let stdin_for_read = if !st.stdin_used_for_expr && !st.stdin_used_for_request {
+        stdin_content.clone()
+    } else {
+        None
+    };
     let mut runtime_config = st.runtime_config;
     runtime_config.input_format = st.input_format;
     runtime_config.print_type_annotations = st.output.print_type_annotations;
     runtime_config.raw_args = raw_args;
     runtime_config.json_mode = runtime_config.json_mode.clone();
     runtime_config.stdin_content = stdin_content;
+    runtime_config.stdin_read_content = stdin_for_read;
     let engine_options = EngineOptions {
         allow_repetitions: st.allow_repetitions,
         silent: st.silent,

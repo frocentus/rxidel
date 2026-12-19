@@ -67,6 +67,7 @@ pub struct OutputOptions {
     pub default_variable_name: String,
     pub color: String,
     pub output_encoding: Option<String>,
+    pub print_variables: String,
 }
 
 impl Default for OutputOptions {
@@ -87,6 +88,7 @@ impl Default for OutputOptions {
             default_variable_name: "result".into(),
             color: "auto".into(),
             output_encoding: None,
+            print_variables: "condensed-log".into(),
         }
     }
 }
@@ -110,6 +112,13 @@ impl Record {
 }
 
 pub fn render(records: &[Record], opts: &OutputOptions) -> String {
+    let final_records;
+    let records = if opts.print_variables == "final" {
+        final_records = final_variable_records(records);
+        final_records.as_slice()
+    } else {
+        records
+    };
     match opts.format {
         OutputFormat::Adhoc => render_adhoc(records, opts),
         OutputFormat::Xml => render_raw_xml(records, opts, false),
@@ -121,10 +130,96 @@ pub fn render(records: &[Record], opts: &OutputOptions) -> String {
     }
 }
 
+/// `--print-variables=final` suppresses earlier assignments to a variable in
+/// each record and keeps only its last value, at the position of that last
+/// assignment. Unnamed values are never filtered.
+fn final_variable_records(records: &[Record]) -> Vec<Record> {
+    records
+        .iter()
+        .map(|record| {
+            let mut seen = std::collections::HashSet::new();
+            let mut kept = Vec::new();
+            for event in record.events.iter().rev() {
+                match event {
+                    PatEvent::Assign(name, _) if !seen.insert(name.clone()) => {}
+                    _ => kept.push(event.clone()),
+                }
+            }
+            kept.reverse();
+            Record {
+                events: kept,
+                ..record.clone()
+            }
+        })
+        .collect()
+}
+
 /// Render output to bytes, restoring raw file bytes carried through the
 /// otherwise UTF-8 string-based renderers.
 pub fn render_bytes(records: &[Record], opts: &OutputOptions) -> Vec<u8> {
-    output_string_to_bytes(&render(records, opts))
+    let text = render(records, opts);
+    let label = opts
+        .output_encoding
+        .as_deref()
+        .unwrap_or("utf-8")
+        .trim()
+        .to_ascii_lowercase();
+    match label.as_str() {
+        "utf-16le" | "utf16le" | "utf-16" => encode_utf16_output(&text, true),
+        "utf-16be" | "utf16be" => encode_utf16_output(&text, false),
+        "latin1" | "latin-1" | "iso-8859-1" | "iso8859-1" => encode_single_byte_output(&text, false),
+        "oem" | "windows-1252" | "cp1252" => encode_single_byte_output(&text, true),
+        _ => output_string_to_bytes(&text),
+    }
+}
+
+fn raw_output_byte(ch: char) -> Option<u8> {
+    let code = ch as u32;
+    (0x10_0000..0x10_0100)
+        .contains(&code)
+        .then(|| (code - 0x10_0000) as u8)
+}
+
+fn encode_utf16_output(text: &str, little_endian: bool) -> Vec<u8> {
+    let mut out = Vec::with_capacity(text.len() * 2);
+    for ch in text.chars() {
+        let mut units = [0u16; 2];
+        let encoded: &[u16] = if let Some(byte) = raw_output_byte(ch) {
+            units[0] = byte as u16;
+            &units[..1]
+        } else {
+            ch.encode_utf16(&mut units)
+        };
+        for unit in encoded {
+            let bytes = if little_endian {
+                unit.to_le_bytes()
+            } else {
+                unit.to_be_bytes()
+            };
+            out.extend_from_slice(&bytes);
+        }
+    }
+    out
+}
+
+fn encode_single_byte_output(text: &str, windows_1252: bool) -> Vec<u8> {
+    let mut out = Vec::with_capacity(text.len());
+    for ch in text.chars() {
+        if let Some(byte) = raw_output_byte(ch) {
+            out.push(byte);
+            continue;
+        }
+        if windows_1252 {
+            let mut buffer = [0u8; 4];
+            let (encoded, _, _) = encoding_rs::WINDOWS_1252.encode(ch.encode_utf8(&mut buffer));
+            out.extend_from_slice(&encoded);
+        } else if (ch as u32) <= 0xFF {
+            out.push(ch as u8);
+        } else {
+            out.push(b'?');
+        }
+    }
+    out
 }
 
 fn default_xml_declaration() -> &'static str {
@@ -138,7 +233,26 @@ fn declaration(opts: &OutputOptions, html: bool) -> String {
             if html {
                 "<!DOCTYPE html>".to_string()
             } else {
-                default_xml_declaration().to_string()
+                let encoding = opts
+                    .output_encoding
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|label| !label.is_empty());
+                match encoding.map(|label| label.to_ascii_lowercase()).as_deref() {
+                    None | Some("utf-8") | Some("utf8") | Some("input") => {
+                        default_xml_declaration().to_string()
+                    }
+                    Some("utf-16le") | Some("utf16le") | Some("utf-16") => {
+                        "<?xml version=\"1.0\" encoding=\"UTF-16LE\"?>".to_string()
+                    }
+                    Some("utf-16be") | Some("utf16be") => {
+                        "<?xml version=\"1.0\" encoding=\"UTF-16BE\"?>".to_string()
+                    }
+                    Some("latin1") | Some("latin-1") | Some("iso-8859-1") | Some("iso8859-1") => {
+                        "<?xml version=\"1.0\" encoding=\"ISO-8859-1\"?>".to_string()
+                    }
+                    _ => default_xml_declaration().to_string(),
+                }
             }
         }
     }
@@ -515,7 +629,13 @@ pub fn render_item_adhoc(item: &Item, opts: &OutputOptions) -> String {
         Item::Float(f) => format_double(*f),
         Item::Null => "null".into(),
         Item::Node(n) => render_node_adhoc(n, opts),
-        Item::Object(_) | Item::Array(_) => json_pretty_item(item),
+        Item::Object(_) | Item::Array(_) => {
+            if opts.json_compact {
+                json_compact_spaced_item(item)
+            } else {
+                json_pretty_item(item)
+            }
+        }
         Item::Function(_) => String::new(),
     }
 }
