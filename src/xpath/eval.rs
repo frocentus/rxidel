@@ -201,10 +201,10 @@ impl Runtime {
     fn eval_expr_inner(&mut self, expr: &Expr, ctx: &EvalCtx) -> XResult<Sequence> {
         match expr {
             Expr::Empty => Ok(Vec::new()),
-            Expr::ContextItem => Ok(match ctx.context_item() {
-                Some(it) => vec![it.clone()],
-                None => Vec::new(),
-            }),
+            Expr::ContextItem => match ctx.context_item() {
+                Some(it) => Ok(vec![it.clone()]),
+                None => Err(XError::new("XPDY0002", "context item is absent")),
+            },
             Expr::Literal(item) => Ok(vec![item.clone()]),
             Expr::Var(name) => {
                 if let Some(v) = ctx.resolve_local(name) {
@@ -730,6 +730,8 @@ impl Runtime {
                 }
                 let na = numeric_item(a).ok_or_else(|| XError::new("XPTY0004", "arithmetic operand is not numeric"))?;
                 let nb = numeric_item(b).ok_or_else(|| XError::new("XPTY0004", "arithmetic operand is not numeric"))?;
+                let explicit_float = a.annotation() == Some("xs:float") || b.annotation() == Some("xs:float");
+                let explicit_double = a.annotation() == Some("xs:double") || b.annotation() == Some("xs:double");
                 let result = match op {
                     Add => add_numbers(na, nb),
                     Sub => {
@@ -758,6 +760,20 @@ impl Runtime {
                         }
                     },
                     _ => unreachable!(),
+                };
+                let result = if matches!(result, Item::Float(_))
+                    && (explicit_float || explicit_double)
+                {
+                    let untyped_float = (a.annotation().is_none() && matches!(a.untyped(), Item::Float(_)))
+                        || (b.annotation().is_none() && matches!(b.untyped(), Item::Float(_)));
+                    let annotation = if explicit_double || untyped_float {
+                        "xs:double"
+                    } else {
+                        "xs:float"
+                    };
+                    Item::Typed(Box::new(result), annotation.to_string())
+                } else {
+                    result
                 };
                 Ok(vec![result])
             }

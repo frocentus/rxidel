@@ -404,6 +404,14 @@ pub fn call_builtin(runtime: &mut Runtime, name: &str, args: Vec<Sequence>, ctx:
             if args.is_empty() && ctx.context_item().is_none() {
                 return Err(err("XPDY0002", "string-length requires a context item"));
             }
+            if args.len() == 1 && args[0].len() > 1 {
+                return Err(err("XPTY0004", "string-length expects at most one string item"));
+            }
+            if args.len() == 1
+                && matches!(args[0].first().map(Item::untyped), Some(Item::Function(_)))
+            {
+                return Err(err("FOTY0013", "string-length cannot atomize a function item"));
+            }
             let s = s_or_ctx(&args, 0, ctx);
             Ok(vec![Item::Int(s.chars().count() as i64)])
         }
@@ -508,6 +516,9 @@ pub fn call_builtin(runtime: &mut Runtime, name: &str, args: Vec<Sequence>, ctx:
             for (i, argument) in args.iter().enumerate() {
                 if argument.len() > 1 {
                     return Err(err("XPTY0004", "concat arguments must be single items"));
+                }
+                if matches!(argument.first().map(Item::untyped), Some(Item::Function(_))) {
+                    return Err(err("FOTY0013", "concat cannot atomize a function item"));
                 }
                 out.push_str(&s_arg(&args, i));
             }
@@ -786,6 +797,18 @@ pub fn call_builtin(runtime: &mut Runtime, name: &str, args: Vec<Sequence>, ctx:
             }
             if matches!(it.untyped(), Item::Int(_)) && precision >= 0 {
                 return Ok(vec![it]);
+            }
+            if matches!(it.untyped(), Item::Int(_)) && precision < 0 {
+                if let Some(integer) = it.to_i64() {
+                    let factor = 10f64.powi((-precision).min(18) as i32);
+                    let rounded = ((integer as f64 / factor) + 0.5).floor() * factor;
+                    if rounded.is_finite()
+                        && rounded >= i64::MIN as f64
+                        && rounded <= i64::MAX as f64
+                    {
+                        return Ok(vec![Item::Int(rounded as i64)]);
+                    }
+                }
             }
             let f = it.to_number().ok_or_else(|| err("XPTY0004", "numeric function expects a number"))?;
             let factor = 10f64.powi(precision as i32);

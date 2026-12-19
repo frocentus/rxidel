@@ -9,8 +9,9 @@ baseline, not a claim of full XPath/XQuery conformance.
 ## Running
 
 The suite is downloaded into ignored `target/` storage. Only the catalog and
-selected test-set XML files are fetched; tests needing external source
-documents or schemas are skipped.
+selected test-set XML files plus their referenced source/schema data are
+fetched; tests needing schema-aware query environments or unsupported engine
+features are skipped.
 
 ```sh
 python tools/run_qt3.py \
@@ -45,15 +46,19 @@ The runner uses the catalog's test-set list, resolves named environments,
 honours XPath/XQuery spec dependencies and runs each query through the CLI.
 It evaluates `assert-true`, `assert-false`, `assert-empty`,
 `assert-string-value`, `assert-eq` (via an in-engine `deep-equal` comparison),
-error assertions and boolean combinations of those checks.
+`assert-deep-eq`, `assert-type` (as an `instance of` query), free `assert`
+expressions with `$result` bound, error assertions and boolean combinations of
+those checks. Each sub-assertion is checked by its own candidate invocation.
 
 Tests are **skipped and counted separately** when they need:
 
-- schemas or schema-aware behaviour,
-- source documents, collections, external variables or parameters,
-- runtime features not enabled in this build, or
-- assertion kinds not yet implemented (currently `assert-type` and other
-  type/serialization checks).
+- a schema-aware query environment,
+- an engine feature that this build does not implement, or
+- a Unicode/dependency capability that is not declared.
+
+Source documents (single context document), external parameters, higher-order
+function dependencies and legacy-only XQuery 1.0 declarations are active in the
+runner. Assertion kinds and environment parameters no longer gate a test.
 
 This makes the denominator honest while the harness grows. A skipped test is
 never reported as passed.
@@ -65,18 +70,22 @@ function test sets, the ones passed by `--test-set` in the command above:
 
 | Scope | Passed | Failed | Skipped | Total |
 | --- | ---: | ---: | ---: | ---: |
-| 19 selected sets | 1119 | 1 | 378 | 1498 |
+| 19 selected sets | 1470 | 4 | 24 | 1498 |
 
-Of the 1120 executed cases, 1119 pass. The single failure is
-`fn-string-join-27`: rxidel intentionally keeps Xidel's implicit conversion of
-non-string items in two-argument `string-join()`, while strict W3C rules require
-`XPTY0004`. Legacy-only spec-version cases are skipped separately. The 378 skips
-include 151 `assert-type` assertions
-the harness cannot yet evaluate, 105 source-document environments, 80
-external-parameter environments and dependencies such as UCA fallback,
-higher-order functions and schema validation. This subset is not representative
-of the whole QT3 suite and must not be quoted as a global score. The generated
-Markdown and JSON reports contain every skip reason and failure query/output.
+Of the 1474 executed cases, 1470 pass. The four failures are:
+
+| Case | Actual | Expected / assessment |
+| --- | --- | --- |
+| `fn-boolean:context-item-1` | `false` | `XPDY0002`: a context item is absent inside the invoked closure |
+| `fn-round:K-RoundFunc-2` | `1` | `XPST0017`: XQuery 1.0 does not allow the two-argument `round` |
+| `fn-string-join:fn-string-join-27` | `12345` | `XPTY0004` in strict W3C mode; intentional Xidel conversion extension |
+| `fn-string-join:K-StringJoinFunc-1` | `"a string"` | `XPST0017` in XQuery 1.0; intentional Xidel one-argument extension |
+
+The two string-join differences preserve original Xidel behaviour. The
+context-item and legacy `round` failures are real engine gaps. This subset is
+not representative of the whole QT3 suite and must not be quoted as a global
+score. The generated Markdown and JSON reports contain every skip reason and
+failure query/output.
 The measurement is a snapshot of the W3C repository's `master` at that date;
 `--download` is not version-pinned. Use a local checkout for a longer-lived
 comparison and record its revision with any reported numbers.
@@ -85,29 +94,20 @@ comparison and record its revision with any reported numbers.
 
 A skipped case is **unmeasured**: it is neither a pass nor a known rxidel
 defect. The harness deliberately does not guess at unsupported test
-environments or assertions. Of the 378 skipped cases:
+environments or dependencies. Of the 24 skipped cases:
 
 | Reason | Cases | What is missing |
 | --- | ---: | --- |
-| `assert-type` | 151 | Harness cannot evaluate static/runtime type assertions yet |
-| environment `source` | 105 | Harness does not load source documents/collections into test environments |
-| environment `param` | 80 | Harness does not bind external query parameters/variables |
 | `advanced-uca-fallback` | 14 | rxidel does not implement advanced UCA collation fallback |
-| `assert-deep-eq` | 8 | Harness comparison layer does not implement this assertion kind |
-| `higherOrderFunctions` feature dependency | 7 | Conservatively gated by the harness; rxidel already supports many higher-order functions, so these are not evidence of an engine gap |
-| environment `schema` | 6 | Harness has no schema-aware query environment; the optional XSD validator does not provide static schema typing |
+| environment `schema` | 6 | Harness has no schema-aware query environment with loaded schema/PSVI |
 | `unicode-version:7.0` | 2 | Exact Unicode-version-specific behaviour is not declared |
-| legacy-only spec version | 2 | Only XPath 1.0/XQuery 1.0 cases, skipped instead of being misclassified in modern mode |
 | `schemaValidation` feature dependency | 2 | No schema-aware XPath/XQuery validation mode |
-| assertion `assert` | 1 | Assertion kind is not implemented by the harness |
 
-Grouped by cause, **358** are gated by the harness or its conservative
-dependency list (160 assertion kinds, 191 environment features, 7
-higher-order-function dependencies), and **20** reflect engine/dependency
-limits (14 advanced UCA fallback, 2 Unicode-version specific, 2 schema-aware
-validation, 2 legacy-only modes). Enabling `assert-type`, source documents and
-external parameters is therefore primarily harness work that would turn
-currently unmeasured cases into real pass/fail evidence.
+All 24 reflecting engine/dependency limits: 14 advanced UCA fallback, 6
+schema-aware environments, 2 `schemaValidation` dependencies and 2 exact
+Unicode-version dependencies. They remain unmeasured and are never counted as
+passes. Harness gating was reduced from **358** cases to **0**; adding
+schema-aware query support and advanced UCA fallback is now the limiting work.
 
 ## Current implementation status
 
@@ -116,9 +116,9 @@ formatting improvements, day/time duration arithmetic, widened window
 bindings, supported collation modes, collection/module APIs, pattern
 `matched-text()` spans, optional XSD-validated and XSLT-transformed queries,
 and many XPath/XQuery 3.1 and Xidel helpers. The optional modules rely on their
-upstream crates' limits: XSD 1.0 defaults and partial XSLT 3.0. The next harness
-improvement should add `assert-type` and more environment kinds before
-expanding the set selection, so that the pass rate becomes increasingly
-meaningful.
+upstream crates' limits: XSD 1.0 defaults and partial XSLT 3.0. The harness now
+executes assertion-type checks, source-document and external-parameter
+environments, higher-order dependencies and legacy modes. Remaining skips need
+schema-aware query support or additional engine semantics.
 
 [Back to documentation index](../README.md)

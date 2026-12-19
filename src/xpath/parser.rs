@@ -2501,6 +2501,7 @@ impl<'a> Parser<'a> {
                 if self.options.allow_json_literals
                     && matches!(name.as_str(), "true" | "false" | "null")
                     && t1.kind != Tok::LParen
+                    && t1.kind != Tok::Hash
                 {
                     self.advance()?;
                     let item = match name.as_str() {

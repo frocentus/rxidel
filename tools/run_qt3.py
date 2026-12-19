@@ -29,6 +29,7 @@ ALLOWED_SPECS = {
     "XP20", "XP20+", "XP30", "XP30+", "XP31", "XP31+",
     "XQ10", "XQ10+", "XQ11", "XQ11+", "XQ30", "XQ30+", "XQ31", "XQ31+",
 }
+SUPPORTED_FEATURES = {"higherOrderFunctions"}
 
 
 def local_name(element: ET.Element) -> str:
@@ -62,6 +63,16 @@ def download_suite(destination: Path, selected: set[str] | None) -> None:
         entry for entry in entries
         if selected is None or entry.get("name") in selected
     ]
+    auxiliary_files: set[str] = set()
+
+    def remember_auxiliary(root: ET.Element, base: str) -> None:
+        for element in root.iter():
+            if local_name(element) in {"source", "schema", "collection"}:
+                filename = element.get("file")
+                if filename and "://" not in filename:
+                    auxiliary_files.add((Path(base) / filename).as_posix())
+
+    remember_auxiliary(catalog, "")
     for entry in wanted:
         relative = entry.get("file")
         if not relative:
@@ -70,7 +81,16 @@ def download_suite(destination: Path, selected: set[str] | None) -> None:
         if destination.resolve() not in target.parents:
             raise ValueError(f"unsafe test-set path: {relative}")
         fetch(relative, target)
-    print(f"downloaded {len(wanted)} test-set files to {project_relative(destination)}")
+        remember_auxiliary(read_xml(target), str(Path(relative).parent))
+    for relative in sorted(auxiliary_files):
+        target = (destination / relative).resolve()
+        if destination.resolve() not in target.parents:
+            raise ValueError(f"unsafe auxiliary path: {relative}")
+        fetch(relative, target)
+    print(
+        f"downloaded {len(wanted)} test-set files and {len(auxiliary_files)} "
+        f"source/schema files to {project_relative(destination)}"
+    )
 
 
 def environment_definitions(catalog: ET.Element, test_set: ET.Element) -> dict[str, ET.Element]:
@@ -87,17 +107,20 @@ def environment_is_supported(
     env: ET.Element | None,
     definitions: dict[str, ET.Element],
     seen: set[str] | None = None,
-) -> tuple[bool, list[tuple[str, str]], str]:
-    """Return (supported, namespace declarations, reason)."""
+) -> tuple[bool, dict[str, object], str]:
+    """Return (supported, environment description, reason)."""
+    empty: dict[str, object] = {"namespaces": [], "params": [], "sources": []}
     if env is None:
-        return True, [], ""
+        return True, empty, ""
     seen = set() if seen is None else seen
     if env.get("ref"):
         name = env.get("ref")
         if name in seen or name not in definitions:
-            return False, [], f"missing/cyclic environment {name!r}"
+            return False, empty, f"missing/cyclic environment {name!r}"
         return environment_is_supported(definitions[name], definitions, seen | {name})
     namespaces: list[tuple[str, str]] = []
+    params: list[tuple[str, str]] = []
+    sources: list[str] = []
     for child in env:
         kind = local_name(child)
         if kind in {"description", "created"}:
@@ -106,11 +129,26 @@ def environment_is_supported(
             prefix = child.get("prefix", "")
             uri = child.get("uri", "")
             if not prefix:
-                return False, [], "environment with default namespace"
+                return False, empty, "environment with default namespace"
             namespaces.append((prefix, uri))
             continue
-        return False, [], f"environment feature {kind}"
-    return True, namespaces, ""
+        if kind == "param":
+            name = child.get("name")
+            select = child.get("select")
+            if not name or select is None or child.get("as"):
+                return False, empty, "unsupported parameter declaration"
+            params.append((name, select))
+            continue
+        if kind == "source":
+            if set(child.attrib) != {"file", "role"} or child.get("role") != ".":
+                return False, empty, "source feature beyond a single context document"
+            filename = child.get("file")
+            if not filename:
+                return False, empty, "source without file"
+            sources.append(filename)
+            continue
+        return False, empty, f"environment feature {kind}"
+    return True, {"namespaces": namespaces, "params": params, "sources": sources}, ""
 
 
 def dependency_supported(test_case: ET.Element, set_root: ET.Element) -> tuple[bool, str]:
@@ -119,16 +157,30 @@ def dependency_supported(test_case: ET.Element, set_root: ET.Element) -> tuple[b
     for dependency in dependencies:
         kind = dependency.get("type", "")
         values = (dependency.get("value") or "").split()
+        if kind == "feature" and values and all(
+            value in SUPPORTED_FEATURES for value in values
+        ):
+            continue
         if kind != "spec":
             return False, f"dependency {kind}:{' '.join(values)}"
-        if values and all(value in {"XP20", "XQ10", "XQ11", "XP10"} for value in values) and not any(
-            value.endswith("+") for value in values
-        ):
-            return False, "legacy-only spec version"
         unsupported = [value for value in values if value not in ALLOWED_SPECS]
         if unsupported:
             return False, "spec dependency " + " ".join(unsupported)
     return True, ""
+
+
+def legacy_version(test_case: ET.Element, set_root: ET.Element) -> str | None:
+    dependencies = list(set_root.findall("q:dependency", NS))
+    dependencies += list(test_case.findall("q:dependency", NS))
+    for dependency in dependencies:
+        if dependency.get("type") != "spec":
+            continue
+        values = (dependency.get("value") or "").split()
+        if values and all(
+            value in {"XP20", "XQ10", "XQ11", "XP10"} for value in values
+        ) and not any(value.endswith("+") for value in values):
+            return "1.0"
+    return None
 
 
 class UnsupportedAssertion(Exception):
@@ -189,7 +241,8 @@ def equality_assertion(assertion: ET.Element) -> ET.Element | None:
 SUPPORTED_ASSERTIONS = {
     "result", "all-of", "any-of", "not", "error", "assert-error",
     "assert-true", "assert-false", "assert-empty", "assert-eq",
-    "assert-equal", "assert-string-value",
+    "assert-equal", "assert-deep-eq", "assert-string-value", "assert-type",
+    "assert",
 }
 
 
@@ -210,7 +263,115 @@ def equality_query(query: str, expected: str) -> str:
     return f"deep-equal(({query}), ({expected}))"
 
 
-def run_case(candidate: Path, query: str, timeout: float) -> subprocess.CompletedProcess[bytes]:
+def apply_parameters(query: str, params: list[tuple[str, str]]) -> tuple[str, str]:
+    declarations: list[str] = []
+    for name, select in params:
+        pattern = re.compile(
+            r"declare\s+variable\s+\$" + re.escape(name) + r"\s+external\s*;",
+            re.IGNORECASE,
+        )
+        replacement = f"declare variable ${name} := ({select});"
+        query, _ = pattern.subn("", query, count=1)
+        declarations.append(replacement + "\n")
+    return "".join(declarations), query
+
+
+def evaluate_assertion_candidate(
+    assertion: ET.Element,
+    candidate: Path,
+    query: str,
+    prolog: str,
+    timeout: float,
+    inputs: tuple[str, ...] = (),
+) -> tuple[bool, subprocess.CompletedProcess[bytes] | None]:
+    """Evaluate one QT3 assertion independently against the candidate."""
+    kind = local_name(assertion)
+    if kind == "result":
+        children = list(assertion)
+        if not children:
+            procedure = run_checked(candidate, prolog + query, timeout, inputs)
+            if procedure is None:
+                return False, None
+            return normalize_result(procedure.stdout.decode("utf-8", "replace")) == normalize_result(assertion.text or ""), procedure
+        for child in children:
+            passed, procedure = evaluate_assertion_candidate(child, candidate, query, prolog, timeout, inputs)
+            if not passed:
+                return False, procedure
+        return True, procedure
+    if kind == "all-of":
+        procedure = None
+        for child in assertion:
+            passed, procedure = evaluate_assertion_candidate(child, candidate, query, prolog, timeout, inputs)
+            if not passed:
+                return False, procedure
+        return True, procedure
+    if kind == "any-of":
+        procedure = None
+        for child in assertion:
+            passed, procedure = evaluate_assertion_candidate(child, candidate, query, prolog, timeout, inputs)
+            if passed:
+                return True, procedure
+        return False, procedure
+    if kind == "not":
+        passed, procedure = evaluate_assertion_candidate(assertion[0], candidate, query, prolog, timeout, inputs)
+        return not passed, procedure
+    if kind in {"assert-eq", "assert-equal", "assert-deep-eq"}:
+        procedure = run_checked(
+            candidate, prolog + equality_query(query, assertion.text or ""), timeout, inputs
+        )
+        return (
+            procedure is not None
+            and procedure.returncode == 0
+            and normalize_result(procedure.stdout.decode("utf-8", "replace")) == "true",
+            procedure,
+        )
+    if kind == "assert-type":
+        procedure = run_checked(
+            candidate, prolog + f"(({query}) instance of {assertion.text.strip()})", timeout, inputs
+        )
+        return (
+            procedure is not None
+            and procedure.returncode == 0
+            and normalize_result(procedure.stdout.decode("utf-8", "replace")) == "true",
+            procedure,
+        )
+    if kind == "assert":
+        procedure = run_checked(
+            candidate,
+            prolog + f"let $result := ({query}) return ({assertion.text or ''})",
+            timeout,
+            inputs,
+        )
+        return (
+            procedure is not None
+            and procedure.returncode == 0
+            and normalize_result(procedure.stdout.decode("utf-8", "replace")) == "true",
+            procedure,
+        )
+    procedure = run_checked(candidate, prolog + query, timeout, inputs)
+    if procedure is None:
+        return False, None
+    return evaluate_assertion(assertion, procedure), procedure
+
+
+def run_checked(
+    candidate: Path,
+    query: str,
+    timeout: float,
+    inputs: tuple[str, ...] = (),
+) -> subprocess.CompletedProcess[bytes] | None:
+    try:
+        return run_case(candidate, query, timeout, inputs)
+    except subprocess.TimeoutExpired:
+        return None
+
+
+def run_case(
+    candidate: Path,
+    query: str,
+    timeout: float,
+    inputs: tuple[str, ...] = (),
+) -> subprocess.CompletedProcess[bytes]:
     env = os.environ.copy()
     env.pop("XIDEL_OPTIONS", None)
     env.pop("XIDEL_COLORS", None)
@@ -218,6 +379,7 @@ def run_case(candidate: Path, query: str, timeout: float) -> subprocess.Complete
         [
             str(candidate), "--output-encoding", "utf-8",
             "--xquery", query,
+            *inputs,
         ],
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
@@ -288,12 +450,22 @@ def main() -> int:
                 continue
             env = test_case.find("q:environment", NS)
             if env is None:
-                env = test_set.find("q:environment", NS)
-            env_ok, namespaces, env_reason = environment_is_supported(env, definitions)
+                env = next(
+                    (
+                        candidate_env
+                        for candidate_env in test_set.findall("q:environment", NS)
+                        if not candidate_env.get("name")
+                    ),
+                    None,
+                )
+            env_ok, env_info, env_reason = environment_is_supported(env, definitions)
             if not env_ok:
                 counts["skipped"] += 1
                 report["skipped"].append({"case": label, "reason": env_reason})
                 continue
+            namespaces = env_info["namespaces"]
+            params = env_info["params"]
+            source_files = env_info["sources"]
             query = test_case.findtext("q:test", default="", namespaces=NS)
             result_spec = test_case.find("q:result", NS)
             if not query.strip() or result_spec is None:
@@ -307,32 +479,52 @@ def main() -> int:
                     "case": label, "reason": f"assertion {unsupported_assertion}"
                 })
                 continue
-            prolog = "".join(
+            inputs: list[str] = []
+            missing_source = None
+            for source_file in source_files:
+                source_path = next(
+                    (
+                        candidate_path
+                        for candidate_path in (
+                            (path.parent / source_file).resolve(),
+                            (suite_dir / source_file).resolve(),
+                        )
+                        if candidate_path.is_file()
+                    ),
+                    None,
+                )
+                if source_path is None:
+                    missing_source = f"missing environment source {source_file!r}"
+                    break
+                if suite_dir.resolve() not in source_path.parents:
+                    missing_source = f"unsafe environment source {source_file!r}"
+                    break
+                inputs.append(str(source_path))
+            if missing_source:
+                counts["skipped"] += 1
+                report["skipped"].append({"case": label, "reason": missing_source})
+                continue
+            parameter_prolog, query = apply_parameters(query, params)
+            version = legacy_version(test_case, test_set)
+            version_prolog = f'xquery version "{version}";\n' if version else ""
+            prolog = version_prolog + parameter_prolog + "".join(
                 f'declare namespace {prefix} = "{uri}";\n' for prefix, uri in namespaces
             )
             try:
-                comparison = equality_assertion(result_spec)
-                if comparison is not None:
-                    procedure = run_case(
-                        candidate,
-                        prolog + equality_query(query, comparison.text or ""),
-                        args.timeout,
-                    )
-                    passed = procedure.returncode == 0 and normalize_result(
-                        procedure.stdout.decode("utf-8", "replace")
-                    ) == "true"
-                else:
-                    procedure = run_case(candidate, prolog + query, args.timeout)
-                    passed = evaluate_assertion(result_spec, procedure)
+                passed, procedure = evaluate_assertion_candidate(
+                    result_spec,
+                    candidate,
+                    query,
+                    prolog,
+                    args.timeout,
+                    tuple(inputs),
+                )
             except UnsupportedAssertion as error:
                 counts["skipped"] += 1
                 report["skipped"].append({
                     "case": label, "reason": f"assertion {error}"
                 })
                 continue
-            except subprocess.TimeoutExpired:
-                passed = False
-                procedure = None
             executed += 1
             if passed:
                 counts["passed"] += 1
@@ -369,10 +561,11 @@ def main() -> int:
         f"- Executed: **{counts['passed'] + counts['failed']}**",
         f"- Passed: **{counts['passed']}**, failed: **{counts['failed']}**, skipped: **{counts['skipped']}**",
         "",
-        "This is a self-contained subset result. Tests needing schemas, documents, "
-        "external variables or unimplemented assertion kinds are skipped explicitly; "
-        "a skipped case is unmeasured, neither passed nor failed. This is not a full "
-        "QT3 conformance score.",
+        "This is a self-contained subset result. Source documents, external "
+        "parameters, assert-type/deep-eq and higher-order-function cases are "
+        "executed. Only cases needing schema-aware environments or unsupported "
+        "engine dependencies are skipped explicitly; a skipped case is unmeasured, "
+        "neither passed nor failed. This is not a full QT3 conformance score.",
         "",
         "## Test sets",
         "",
