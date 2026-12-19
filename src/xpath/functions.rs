@@ -314,6 +314,12 @@ pub fn call_builtin(runtime: &mut Runtime, name: &str, args: Vec<Sequence>, ctx:
             Ok(vec![Item::Float(n)])
         }
         "string-length" => {
+            if args.len() > 1 {
+                return Err(err("XPST0017", "string-length expects at most one argument"));
+            }
+            if args.is_empty() && ctx.context_item().is_none() {
+                return Err(err("XPDY0002", "string-length requires a context item"));
+            }
             let s = s_or_ctx(&args, 0, ctx);
             Ok(vec![Item::Int(s.chars().count() as i64)])
         }
@@ -558,6 +564,12 @@ pub fn call_builtin(runtime: &mut Runtime, name: &str, args: Vec<Sequence>, ctx:
             match v {
                 Some(Item::Int(i)) => Ok(vec![Item::Int(i.abs())]),
                 Some(Item::Float(f)) => Ok(vec![Item::Float(f.abs())]),
+                Some(it) if is_decimal(&it) => {
+                    let decimal = decimal_from_item(&it)
+                        .ok_or_else(|| err("XPTY0004", "abs expects a number"))?;
+                    let magnitude = if decimal < 0 { -decimal } else { decimal };
+                    Ok(vec![decimal_item(magnitude)])
+                }
                 Some(it) => it
                     .to_number()
                     .map(|f| vec![Item::Float(f.abs())])
@@ -1154,6 +1166,40 @@ pub fn call_builtin(runtime: &mut Runtime, name: &str, args: Vec<Sequence>, ctx:
 
         // ---- date/time ----
         "current-dateTime" => Ok(vec![Item::String(current_dt_string())]),
+        "parse-ietf-date" => {
+            let text = s_arg(&args, 0);
+            if text.trim().is_empty() {
+                return Ok(Vec::new());
+            }
+            let mut normalized = text.trim().to_string();
+            for (name, offset) in [
+                ("GMT", "+0000"), ("UTC", "+0000"), ("EST", "-0500"), ("EDT", "-0400"),
+                ("CST", "-0600"), ("CDT", "-0500"), ("MST", "-0700"), ("MDT", "-0600"),
+                ("PST", "-0800"), ("PDT", "-0700"),
+            ] {
+                if let Some(prefix) = normalized.strip_suffix(name) {
+                    normalized = format!("{} {}", prefix.trim_end(), offset);
+                    break;
+                }
+            }
+            let without_weekday = normalized
+                .split_once(',')
+                .map(|(_, rest)| rest.trim())
+                .unwrap_or(normalized.as_str())
+                .to_string();
+            let parsed = chrono::DateTime::parse_from_rfc2822(&normalized)
+                .or_else(|_| chrono::DateTime::parse_from_rfc3339(text.trim()))
+                .or_else(|_| {
+                    chrono::DateTime::parse_from_str(&without_weekday, "%d %b %Y %H:%M:%S %z")
+                })
+                .or_else(|_| {
+                    chrono::DateTime::parse_from_str(&without_weekday, "%d %b %y %H:%M:%S %z")
+                })
+                .map_err(|_| err("FORG0001", format!("invalid IETF date `{}`", text)))?;
+            Ok(vec![Item::String(
+                parsed.to_rfc3339_opts(chrono::SecondsFormat::AutoSi, true),
+            )])
+        }
         "current-date" => Ok(vec![Item::String(Local::now().format("%Y-%m-%d%:z").to_string())]),
         "current-time" => Ok(vec![Item::String(Local::now().format("%H:%M:%S%.3f%:z").to_string())]),
         "implicit-timezone" => Ok(vec![Item::String("PT0S".into())]),
@@ -1198,6 +1244,7 @@ pub fn call_builtin(runtime: &mut Runtime, name: &str, args: Vec<Sequence>, ctx:
             runtime.eval_expr(&expr, ctx)
         }
         "inner-html" => Ok(vec![Item::String(ctx_node(&args, ctx).map(|n| n.inner_html()).unwrap_or_default())]),
+        "inner-text" => Ok(vec![Item::String(ctx_node(&args, ctx).map(|n| n.string_value()).unwrap_or_default())]),
         "outer-html" => Ok(vec![Item::String(ctx_node(&args, ctx).map(|n| n.outer_html()).unwrap_or_default())]),
         "inner-xml" => Ok(vec![Item::String(ctx_node(&args, ctx).map(|n| n.inner_xml()).unwrap_or_default())]),
         "outer-xml" => Ok(vec![Item::String(ctx_node(&args, ctx).map(|n| n.outer_xml()).unwrap_or_default())]),
@@ -1899,10 +1946,35 @@ fn xs_constructor(local: &str, args: &[Sequence], annotate: bool) -> XResult<Seq
         "string" | "untypedAtomic" | "normalizedString" | "token" | "anyURI" | "QName" => {
             Item::String(item.string_value())
         }
-        "integer" | "int" | "long" | "short" | "byte" | "nonNegativeInteger" | "positiveInteger" | "unsignedInt" => {
-            Item::Int(item.to_i64().ok_or_else(|| err("FORG0001", format!("cannot cast `{}` to xs:{}", item.string_value(), local)))?)
+        "integer" | "int" | "long" | "short" | "byte" | "nonNegativeInteger"
+        | "positiveInteger" | "negativeInteger" | "nonPositiveInteger"
+        | "unsignedInt" | "unsignedShort" | "unsignedByte" => {
+            let value = item.to_i64().ok_or_else(|| {
+                err("FORG0001", format!("cannot cast `{}` to xs:{}", item.string_value(), local))
+            })?;
+            let in_range = match local {
+                "short" => (-32_768..=32_767).contains(&value),
+                "byte" => (-128..=127).contains(&value),
+                "nonNegativeInteger" | "unsignedInt" | "unsignedShort" | "unsignedByte" => value >= 0,
+                "positiveInteger" => value > 0,
+                "negativeInteger" => value < 0,
+                "nonPositiveInteger" => value <= 0,
+                _ => true,
+            } && (local != "unsignedInt" || value <= 4_294_967_295)
+                && (local != "unsignedShort" || value <= 65_535)
+                && (local != "unsignedByte" || value <= 255);
+            if !in_range {
+                return Err(err("FORG0001", format!("value `{}` is out of range for xs:{}", value, local)));
+            }
+            Item::Int(value)
         }
-        "decimal" | "double" | "float" => {
+        "decimal" => {
+            let canonical = crate::value::decimal_from_lexical(&item.string_value())
+                .map(|value| value.string_value())
+                .ok_or_else(|| err("FORG0001", format!("cannot cast `{}` to xs:decimal", item.string_value())))?;
+            Item::String(canonical)
+        }
+        "double" | "float" => {
             Item::Float(item.to_number().ok_or_else(|| err("FORG0001", format!("cannot cast `{}` to xs:{}", item.string_value(), local)))?)
         }
         "boolean" => {
@@ -1932,7 +2004,7 @@ fn xs_constructor(local: &str, args: &[Sequence], annotate: bool) -> XResult<Seq
     };
     let typed_for_arithmetic = matches!(
         local,
-        "date" | "dateTime" | "time" | "yearMonthDuration" | "dayTimeDuration" | "duration"
+        "decimal" | "date" | "dateTime" | "time" | "yearMonthDuration" | "dayTimeDuration" | "duration"
     );
     if annotate || typed_for_arithmetic {
         Ok(vec![Item::Typed(Box::new(result), format!("xs:{}", local))])

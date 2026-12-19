@@ -2326,6 +2326,11 @@ impl<'a> Parser<'a> {
                         return Ok(Expr::Literal(Item::Int(i)));
                     }
                 }
+                if !n.contains('e') && !n.contains('E') {
+                    if let Some(decimal) = crate::value::decimal_from_lexical(&n) {
+                        return Ok(Expr::Literal(decimal));
+                    }
+                }
                 let f = n.parse::<f64>().map_err(|_| format!("invalid number `{}`", n))?;
                 Ok(Expr::Literal(Item::Float(f)))
             }

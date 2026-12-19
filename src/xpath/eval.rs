@@ -3,6 +3,8 @@
 use std::cmp::Ordering;
 use std::collections::HashMap;
 
+use bigdecimal::{BigDecimal, RoundingMode, ToPrimitive};
+
 use crate::dom::{NodeKindTag, NodeRef};
 use crate::runtime::{load_module_file, resolve_module_path, Runtime};
 use crate::value::*;
@@ -662,6 +664,20 @@ impl Runtime {
                             Box::new(Item::String(added)),
                             "xs:date".into(),
                         )]);
+                    }
+                }
+                if is_decimal(a) || is_decimal(b) {
+                    if let (Some(left), Some(right)) =
+                        (decimal_from_item(a), decimal_from_item(b))
+                    {
+                        return Ok(vec![decimal_arithmetic(op, left, right)?]);
+                    }
+                }
+                if op == Div && matches!((a.untyped(), b.untyped()), (Item::Int(_), Item::Int(_))) {
+                    if let (Some(left), Some(right)) =
+                        (decimal_from_item(a), decimal_from_item(b))
+                    {
+                        return Ok(vec![decimal_arithmetic(op, left, right)?]);
                     }
                 }
                 if self.config.strict_type_checking
@@ -1809,6 +1825,9 @@ fn add_temporal_day_time_duration(temporal: &Item, duration: &Item) -> Option<It
 
 pub fn numeric_item(item: &Item) -> Option<(Item, bool)> {
     // Returns normalized numeric item and whether it is integral.
+    if is_decimal(item) {
+        return Some((item.clone(), false));
+    }
     let item = item.untyped();
     match item {
         Item::Int(i) => Some((Item::Int(*i), true)),
@@ -1972,6 +1991,11 @@ impl Item {
 }
 
 fn negate_number(n: (Item, bool)) -> Item {
+    if is_decimal(&n.0) {
+        if let Some(decimal) = decimal_from_item(&n.0) {
+            return decimal_item(-decimal);
+        }
+    }
     match n.0 {
         Item::Int(i) => Item::Int(-i),
         Item::Float(f) => Item::Float(-f),
@@ -1980,6 +2004,11 @@ fn negate_number(n: (Item, bool)) -> Item {
 }
 
 fn add_numbers(a: (Item, bool), b: (Item, bool)) -> Item {
+    if is_decimal(&a.0) || is_decimal(&b.0) {
+        if let (Some(left), Some(right)) = (decimal_from_item(&a.0), decimal_from_item(&b.0)) {
+            return decimal_item(left + right);
+        }
+    }
     match (&a.0, &b.0) {
         (Item::Int(x), Item::Int(y)) => x
             .checked_add(*y)
@@ -1990,6 +2019,11 @@ fn add_numbers(a: (Item, bool), b: (Item, bool)) -> Item {
 }
 
 fn mul_numbers(a: (Item, bool), b: (Item, bool)) -> Item {
+    if is_decimal(&a.0) || is_decimal(&b.0) {
+        if let (Some(left), Some(right)) = (decimal_from_item(&a.0), decimal_from_item(&b.0)) {
+            return decimal_item(left * right);
+        }
+    }
     match (&a.0, &b.0) {
         (Item::Int(x), Item::Int(y)) => x
             .checked_mul(*y)
@@ -1997,6 +2031,38 @@ fn mul_numbers(a: (Item, bool), b: (Item, bool)) -> Item {
             .unwrap_or_else(|| Item::Float(*x as f64 * *y as f64)),
         (x, y) => Item::Float(x.as_f64() * y.as_f64()),
     }
+}
+
+fn decimal_arithmetic(op: BinaryOp, left: BigDecimal, right: BigDecimal) -> XResult<Item> {
+    let value = match op {
+        BinaryOp::Add => left + right,
+        BinaryOp::Sub => left - right,
+        BinaryOp::Mul => left * right,
+        BinaryOp::Div => {
+            if right == 0 {
+                return Err(XError::new("FOAR0001", "division by zero"));
+            }
+            (left / right).with_scale_round(18, RoundingMode::HalfEven)
+        }
+        BinaryOp::Idiv => {
+            if right == 0 {
+                return Err(XError::new("FOAR0001", "integer division by zero"));
+            }
+            let quotient = (left / right).with_scale_round(0, RoundingMode::Down);
+            return quotient
+                .to_i64()
+                .map(Item::Int)
+                .ok_or_else(|| XError::new("FOAR0002", "integer division result is out of range"));
+        }
+        BinaryOp::Mod => {
+            if right == 0 {
+                return Err(XError::new("FOAR0001", "integer modulo by zero"));
+            }
+            left % right
+        }
+        _ => return Err(XError::new("XPTY0004", "unsupported decimal operation")),
+    };
+    Ok(decimal_item(value))
 }
 
 fn copy_item_jsoniq(item: &Item) -> Item {

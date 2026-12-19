@@ -41,7 +41,7 @@ cargo test --test cli pattern_template_and_named_variables
 
 A normal run compiles the library and binaries, executes 0 unit tests (the
 application packages have no separate `#[cfg(test)]` modules at present), and
-runs 54 test functions:
+runs 78 test functions:
 
 | Test target | Functions | Purpose |
 | --- | ---: | --- |
@@ -51,9 +51,11 @@ runs 54 test functions:
 | `tests/http_local.rs` | 3 | Loopback HTTP/follow/form/cookie tests |
 | `tests/stage2_language.rs` | 5 | Group by, typeswitch, namespaces/prologs, version modes and selected functions |
 | `tests/stage3_features.rs` | 5 | Timeout/retry/skip, CA trust, indentation width, in-place writes and stdin POST/method |
-| `tests/stage4_features.rs` | 5 | Pattern semantics/commands, multipage include/loops/HTTP options, file-module raw bytes and paths |
+| `tests/stage4_features.rs` | 17 | Pattern semantics/commands, multipage include/loops/HTTP options, file-module raw bytes and paths |
+| `tests/stage5_standards.rs` | 6 | Exact decimals, formatting, duration arithmetic, window bindings and standard helpers |
 | `tests/upstream_issues.rs` | 1 | Regression checks from upstream issue triage |
 | `tests/upstream_compat.rs` | 2 | Converted upstream corpus and report |
+| `tests/xml_security.rs` | 6 | XML entity, DTD, size-limit and constructor hardening |
 
 The compatibility test has two functions:
 
@@ -72,6 +74,11 @@ The current baseline is:
 | Network | 37 | 37 | 100.00% | 0 |
 | File module | 35 | 35 | 100.00% | 0 |
 | **Overall** | **534** | **534** | **100.00%** | **0** |
+
+The W3C QT3 suite is a separate, opt-in conformance measurement. It is not run
+by `cargo test` because the test data is not part of this repository. See the
+[QT3 harness](conformance.md) for the command, its explicit skip policy and
+the current two-test-set baseline.
 
 All 534 cases are executed; **0 unexpected active failures** remain. The report
 is written to `target/upstream-compat-report.md` and contains per-class

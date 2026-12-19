@@ -7,6 +7,9 @@
 use std::cmp::Ordering;
 use std::rc::Rc;
 
+use bigdecimal::BigDecimal;
+use std::str::FromStr;
+
 use crate::dom::{NodeKindTag, NodeRef};
 use crate::xpath::ast::FunctionValue;
 
@@ -90,6 +93,9 @@ impl Item {
 
     /// Convert to boolean for effective boolean value contexts.
     pub fn to_bool(&self) -> bool {
+        if is_decimal(self) {
+            return decimal_from_item(self).is_some_and(|value| value != 0);
+        }
         match self.untyped() {
             Item::Node(_) => true,
             Item::String(s) => !s.is_empty(),
@@ -220,6 +226,38 @@ pub fn format_double(f: f64) -> String {
         format!("0.{}", rest)
     } else {
         s
+    }
+}
+
+/// Parse an exact XPath decimal value and retain its `xs:decimal` annotation.
+pub fn decimal_from_lexical(text: &str) -> Option<Item> {
+    if text.contains(['e', 'E']) {
+        return None;
+    }
+    let value = BigDecimal::from_str(text.trim()).ok()?;
+    Some(decimal_item(value))
+}
+
+pub fn decimal_item(value: BigDecimal) -> Item {
+    Item::Typed(
+        Box::new(Item::String(value.normalized().to_string())),
+        "xs:decimal-literal".to_string(),
+    )
+}
+
+pub fn is_decimal(item: &Item) -> bool {
+    matches!(item.annotation(), Some("xs:decimal" | "xs:decimal-literal"))
+}
+
+/// Numeric promotion to decimal for an integer or an already-decimal value.
+/// Floating-point operands intentionally do not convert to decimal.
+pub fn decimal_from_item(item: &Item) -> Option<BigDecimal> {
+    if is_decimal(item) {
+        return BigDecimal::from_str(item.untyped().string_value().trim()).ok();
+    }
+    match item.untyped() {
+        Item::Int(value) => Some(BigDecimal::from(*value)),
+        _ => None,
     }
 }
 
@@ -374,6 +412,14 @@ pub fn one(item: Item) -> Sequence {
 
 pub fn item_to_json(item: &Item) -> serde_json::Value {
     match item {
+        Item::Typed(inner, annotation) if annotation == "xs:decimal" || annotation == "xs:decimal-literal" => {
+            BigDecimal::from_str(inner.string_value().trim())
+                .ok()
+                .and_then(|value| value.to_string().parse::<f64>().ok())
+                .and_then(serde_json::Number::from_f64)
+                .map(serde_json::Value::Number)
+                .unwrap_or(serde_json::Value::Null)
+        }
         Item::Typed(inner, _) => item_to_json(inner),
         Item::Node(n) => serde_json::Value::String(n.string_value()),
         Item::String(s) => serde_json::Value::String(s.clone()),
@@ -620,6 +666,9 @@ fn cmp_numbers(a: f64, b: f64) -> Ordering {
 /// dialect is weakly typed and compares many strings numerically; this is
 /// controlled by the caller for cases where strictness matters.
 pub fn compare_items(a: &Item, b: &Item) -> Ordering {
+    if let (Some(left), Some(right)) = (decimal_from_item(a), decimal_from_item(b)) {
+        return left.cmp(&right);
+    }
     let a = a.untyped();
     let b = b.untyped();
     match (a, b) {
@@ -688,6 +737,9 @@ pub fn compare_with_operator(a: &Item, b: &Item, op: &str) -> bool {
 }
 
 pub fn deep_equal(a: &Item, b: &Item) -> bool {
+    if let (Some(left), Some(right)) = (decimal_from_item(a), decimal_from_item(b)) {
+        return left == right;
+    }
     let a = a.untyped();
     let b = b.untyped();
     match (a, b) {

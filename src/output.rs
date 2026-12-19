@@ -619,6 +619,9 @@ pub fn render_item_adhoc(item: &Item, opts: &OutputOptions) -> String {
         Item::Typed(inner, annotation) if annotation == "xs:dayTimeDuration" => {
             format_day_time_duration(inner.to_number().unwrap_or(0.0))
         }
+        Item::Typed(inner, annotation) if annotation == "xs:decimal-literal" => {
+            inner.string_value()
+        }
         Item::Typed(inner, _) => render_item_adhoc(inner, opts),
         Item::String(s) => {
             if opts.print_type_annotations {
@@ -787,6 +790,9 @@ fn render_adhoc(records: &[Record], opts: &OutputOptions) -> String {
 
 fn render_item_typed(item: &Item, _opts: &OutputOptions) -> String {
     match item {
+        Item::Typed(inner, annotation) if annotation == "xs:decimal-literal" => {
+            inner.string_value()
+        }
         Item::Typed(inner, annotation) => format!(
             "{}(\"{}\")",
             annotation,

@@ -72,8 +72,9 @@ Sequence functions:
 to `string-join`, but accepts arbitrary values and uses a single space as the
 default separator. `join((1,2,3))` returns `"1 2 3"`.
 
-`format-number()` supports common picture patterns; `format-integer` is
-basic/partial compared with the W3C specification.
+`format-number()` supports common picture patterns. `format-integer()` supports
+decimal pictures with grouping and zero padding, Roman numerals, alphabetic
+sequences, English number words and the `;o` ordinal modifier.
 
 ### Numbers and math
 
@@ -149,9 +150,14 @@ full W3C type model is still not complete:
 `minutes-from-time()`, `seconds-from-dateTime()`, `seconds-from-time()`
 
 `xs:date(...) + xs:yearMonthDuration(...)` is implemented, including end-of-month
-clamping. Date/time formatting supports numeric picture components (`[Y]`,
-`[M01]`, `[D01]`, `[H]`, `[m]`, `[s]` and related widths); arbitrary named-month
-or locale pictures and the full `xs:duration`/timezone model are not complete.
+clamping. Date subtraction and date/dateTime plus `xs:dayTimeDuration(...)`
+produce the corresponding XPath value or duration. `years-from-duration()`,
+`months-from-duration()`, `days-from-duration()`, `hours-from-duration()`,
+`minutes-from-duration()` and `seconds-from-duration()` are available.
+Date/time pictures include numeric widths, month and weekday names, English
+ordinals, AM/PM, fractional seconds and `[Z]`/`[z]` timezone output. Locale
+selection, every named picture component and the complete mixed
+`xs:duration`/timezone model are not yet complete.
 
 ### Type constructors
 
@@ -165,6 +171,11 @@ These constructors convert values for evaluation. Explicit `xs:int`,
 `xs:float` and `xs:untypedAtomic` values also retain their constructor
 annotation for `--print-type-annotations`; full schema type metadata and static
 typing remain partial.
+
+Decimal literals use arbitrary-precision `xs:decimal` arithmetic without
+changing their unannotated output form. Addition, subtraction, multiplication,
+comparison, unary minus, `idiv`, `mod` and integer/decimal division are exact;
+non-terminating division is rounded to 18 fractional digits as in Xidel.
 
 ## JSON, array and map functions
 
@@ -287,10 +298,9 @@ x:call-action("details")
 
 The following categories exist in the upstream function list but are not
 complete here: full XML Schema/type functions and validation,
-collation-key APIs, collections,
-`idref`/`element-with-id`, random-number-generator, `json-to-xml`/`xml-to-json`,
-`load-xquery-module`, full duration/timezone arithmetic,
-and the `x:replace-nodes`/`x:transform-nodes` family. See the
+collation-key APIs, collections, random-number-generator,
+`json-to-xml`/`xml-to-json`, `load-xquery-module`, full duration/timezone
+arithmetic, and the `x:replace-nodes`/`x:transform-nodes` family. See the
 [compatibility guide](../project/compatibility.md) for what this means for
 upstream test coverage.
 

@@ -107,3 +107,30 @@ fn collation_environment_and_id_helpers_are_available() {
         "1\n1\n",
     );
 }
+
+#[test]
+fn decimal_arithmetic_and_comparison_are_exact() {
+    assert_xquery("0.1 + 0.2 = 0.3", "true\n");
+    assert_xquery("0.1 + 0.2", "0.3\n");
+    assert_xquery("1 div 3", "0.333333333333333333\n");
+    assert_xquery(r#"xs:decimal("1.20") + 0"#, "1.2\n");
+    assert_xquery("-0.5 * 2", "-1\n");
+    assert_xquery("if (0.0) then 1 else 0", "0\n");
+    assert_xquery(r#"xs:decimal("0.10") = 0.1"#, "true\n");
+    assert_xquery(r#"xs:decimal("2.5") + 1 = 3.5"#, "true\n");
+    assert_xquery(r#"xs:decimal("1.0") div 4"#, "0.25\n");
+    assert_xquery(r#"xs:decimal("5.5") idiv 2"#, "2\n");
+    assert_xquery(r#"xs:decimal("5.5") mod 2"#, "1.5\n");
+}
+
+#[test]
+fn additional_ietf_date_and_inner_text_helpers() {
+    assert_xquery(
+        r#"parse-ietf-date("Wed, 06 Jun 1994 07:29:35 GMT")"#,
+        "1994-06-06T07:29:35Z\n",
+    );
+    assert_xquery(
+        "inner-text(<div>hello <b>world</b></div>)",
+        "hello world\n",
+    );
+}
