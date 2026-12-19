@@ -187,3 +187,15 @@ fn xsd_validation_and_xslt_modules() {
         "<out>2</out>\n",
     );
 }
+
+#[test]
+fn random_number_generator_has_stable_next_and_permute_functions() {
+    assert_xquery(
+        r#"let $r := random-number-generator(42), $n := $r?next() return ($r?number = $r?number, $r?number != $n?number, $n?number >= 0 and $n?number < 1, count($r?permute(1 to 5)) = 5, sort($r?permute(1 to 5)) = (1,2,3,4,5))"#,
+        "true\ntrue\ntrue\ntrue\ntrue\n",
+    );
+    assert_xquery(
+        r#"let $r1 := random-number-generator(42), $r2 := random-number-generator(42) return ($r1?number = $r2?number, $r1?permute(1 to 10) = $r2?permute(1 to 10))"#,
+        "true\ntrue\n",
+    );
+}

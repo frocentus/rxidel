@@ -15,7 +15,7 @@ documents or schemas are skipped.
 ```sh
 python tools/run_qt3.py \
   --download target/qt3tests \
-  --test-set fn-abs --test-set fn-string-length \
+  --test-set fn-abs --test-set fn-string-length --test-set fn-concat \
   --candidate target/verify-gnu/debug/rxidel.exe \
   --output-dir target/qt3-conformance
 ```
@@ -42,20 +42,25 @@ never reported as passed.
 
 ## Initial baseline
 
-Measured on 2026-12-19 against the GNU debug build with the two sets above:
+Measured on 2026-12-19 against the GNU debug build with 19 self-contained
+function test sets (`fn-abs`, `fn-string-length`, `fn-concat`, `fn-empty`,
+`fn-exists`, `fn-boolean`, `fn-not`, `fn-true`, `fn-false`, `fn-lower-case`,
+`fn-upper-case`, `fn-substring`, `fn-contains`, `fn-starts-with`,
+`fn-ends-with`, `fn-string-join`, `fn-round`, `fn-floor`, `fn-ceiling`):
 
-| Test set | Passed | Failed | Skipped |
-| --- | ---: | ---: | ---: |
-| `fn-abs` | 107 | 0 | 81 |
-| `fn-string-length` | 30 | 0 | 6 |
-| **Executed subset** | **137** | **0** | **87** |
+| Scope | Passed | Failed | Skipped | Total |
+| --- | ---: | ---: | ---: | ---: |
+| 19 selected sets | 1084 | 38 | 376 | 1498 |
 
-The 224 catalogued cases include 87 skipped cases. All 137 executable cases
-currently pass; 42 of the 87 skips are `assert-type` checks that the harness
-does not yet evaluate, so the skipped cases remain a substantive gap. This
-small subset is not representative of the whole QT3 suite and must not be
-quoted as a global score. The generated Markdown and JSON reports contain every
-skip reason and failure query/output.
+Of the 1122 executed cases, 1084 pass. The remaining 38 failures are grouped in
+numeric bounds/formatting (`fn-floor` 9, `fn-ceiling` 6, `fn-round` 2),
+Unicode collation (`fn-starts-with` 9, `fn-ends-with` 8) and two boolean and
+two string-join edge cases. The 376 skips include 151 `assert-type` assertions
+the harness cannot yet evaluate, 105 source-document environments, 80
+external-parameter environments and dependencies such as UCA fallback,
+higher-order functions and schema validation. This subset is not representative
+of the whole QT3 suite and must not be quoted as a global score. The generated
+Markdown and JSON reports contain every skip reason and failure query/output.
 
 ## Current implementation status
 

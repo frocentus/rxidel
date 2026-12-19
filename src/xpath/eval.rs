@@ -141,7 +141,47 @@ impl Runtime {
             }
             return Ok(true);
         }
-        Ok(ebv(seq))
+        match seq {
+            [] => Ok(false),
+            [item] => {
+                if item.is_node() {
+                    return Ok(true);
+                }
+                let annotation = item.annotation();
+                match item.untyped() {
+                    Item::Bool(_) | Item::Int(_) | Item::Float(_) => Ok(item.to_bool()),
+                    Item::String(_) if is_decimal(item) => Ok(item.to_bool()),
+                    Item::String(text) => {
+                        let allowed = matches!(
+                            annotation,
+                            None | Some(
+                                "xs:string" | "xs:normalizedString" | "xs:token"
+                                    | "xs:anyURI" | "xs:untypedAtomic"
+                                    | "xs:decimal" | "xs:decimal-literal"
+                                    | "xs:float" | "xs:double"
+                            )
+                        );
+                        if allowed {
+                            Ok(!text.is_empty())
+                        } else {
+                            Err(XError::new(
+                                "FORG0006",
+                                "effective boolean value is not defined for this atomic type",
+                            ))
+                        }
+                    }
+                    _ => Err(XError::new(
+                        "FORG0006",
+                        "effective boolean value is not defined for this item",
+                    )),
+                }
+            }
+            _ if seq[0].is_node() => Ok(true),
+            _ => Err(XError::new(
+                "FORG0006",
+                "effective boolean value of a sequence of atomic values is undefined",
+            )),
+        }
     }
 
     pub fn eval_expr_public(&mut self, expr: &Expr, ctx: &mut EvalCtx) -> Result<Sequence, String> {

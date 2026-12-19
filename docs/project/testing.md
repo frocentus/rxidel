@@ -41,7 +41,7 @@ cargo test --test cli pattern_template_and_named_variables
 
 A normal run compiles the library and binaries, executes 0 unit tests (the
 application packages have no separate `#[cfg(test)]` modules at present), and
-runs 81 test functions:
+runs 82 test functions:
 
 | Test target | Functions | Purpose |
 | --- | ---: | --- |
@@ -52,7 +52,7 @@ runs 81 test functions:
 | `tests/stage2_language.rs` | 5 | Group by, typeswitch, namespaces/prologs, version modes and selected functions |
 | `tests/stage3_features.rs` | 5 | Timeout/retry/skip, CA trust, indentation width, in-place writes and stdin POST/method |
 | `tests/stage4_features.rs` | 17 | Pattern semantics/commands, multipage include/loops/HTTP options, file-module raw bytes and paths |
-| `tests/stage5_standards.rs` | 9 | Exact decimals, formatting, duration arithmetic, window bindings, standard/Xidel helpers and optional XSD/XSLT modules |
+| `tests/stage5_standards.rs` | 10 | Exact decimals, formatting, duration arithmetic, window bindings, standard/Xidel helpers and optional XSD/XSLT modules |
 | `tests/upstream_issues.rs` | 1 | Regression checks from upstream issue triage |
 | `tests/upstream_compat.rs` | 2 | Converted upstream corpus and report |
 | `tests/xml_security.rs` | 6 | XML entity, DTD, size-limit and constructor hardening |

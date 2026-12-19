@@ -84,6 +84,11 @@ sequences, English number words and the `;o` ordinal modifier.
 The unprefixed `int()` is an Xidel-style integer conversion (similar to
 `xs:integer`); invalid input raises `FORG0001`.
 
+`random-number-generator([$seed])` returns a map with `number`, `next` and
+`permute`. Follow-up maps carry a fresh encoded state; the original map and its
+functions remain unchanged. Equal seeds produce the same initial number,
+`next()` sequence and permutation.
+
 Math functions:
 
 `math:abs()`, `math:acos()`, `math:asin()`, `math:atan()`, `math:atan2()`,
@@ -305,7 +310,7 @@ x:call-action("details")
 
 The following categories exist in the upstream function list but are not
 complete here: full XML Schema/type functions, collection APIs,
-random-number-generator, `load-xquery-module`, full duration/timezone
+`load-xquery-module`, full duration/timezone
 arithmetic, and locale/collation-specific sorting. See the
 [compatibility guide](../project/compatibility.md) for what this means for
 upstream test coverage.

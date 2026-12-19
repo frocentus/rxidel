@@ -251,6 +251,9 @@ pub fn call_builtin(runtime: &mut Runtime, name: &str, args: Vec<Sequence>, ctx:
         Some((p, l)) => (p, l),
         None => ("", name.as_str()),
     };
+    if prefix.is_empty() && local.starts_with("__rx_rng_") {
+        return rng_encoded_call(local, &args);
+    }
     match prefix {
         "xs" => return xs_constructor(local, &args, runtime.config.print_type_annotations),
         "math" => return math_function(local, &args),
@@ -275,16 +278,42 @@ pub fn call_builtin(runtime: &mut Runtime, name: &str, args: Vec<Sequence>, ctx:
         "position" => Ok(vec![Item::Int(ctx.position() as i64)]),
         "last" => Ok(vec![Item::Int(ctx.size() as i64)]),
         "count" => Ok(vec![Item::Int(arg_or_empty(&args, 0).len() as i64)]),
-        "empty" => Ok(vec![Item::Bool(arg_or_empty(&args, 0).is_empty())]),
-        "exists" => Ok(vec![Item::Bool(!arg_or_empty(&args, 0).is_empty())]),
-        "boolean" => Ok(vec![Item::Bool(
-            runtime.effective_boolean(args.first().map(|s| s.as_slice()).unwrap_or(&[]))?,
-        )]),
-        "not" => Ok(vec![Item::Bool(
-            !runtime.effective_boolean(args.first().map(|s| s.as_slice()).unwrap_or(&[]))?,
-        )]),
-        "true" => Ok(vec![Item::Bool(true)]),
-        "false" => Ok(vec![Item::Bool(false)]),
+        "empty" => {
+            if args.len() != 1 {
+                return Err(err("XPST0017", "empty expects exactly one argument"));
+            }
+            Ok(vec![Item::Bool(args[0].is_empty())])
+        }
+        "exists" => {
+            if args.len() != 1 {
+                return Err(err("XPST0017", "exists expects exactly one argument"));
+            }
+            Ok(vec![Item::Bool(!args[0].is_empty())])
+        }
+        "boolean" => {
+            if args.len() != 1 {
+                return Err(err("XPST0017", "boolean expects exactly one argument"));
+            }
+            Ok(vec![Item::Bool(runtime.effective_boolean(&args[0])?)])
+        }
+        "not" => {
+            if args.len() != 1 {
+                return Err(err("XPST0017", "not expects exactly one argument"));
+            }
+            Ok(vec![Item::Bool(!runtime.effective_boolean(&args[0])?)])
+        }
+        "true" => {
+            if !args.is_empty() {
+                return Err(err("XPST0017", "true expects no arguments"));
+            }
+            Ok(vec![Item::Bool(true)])
+        }
+        "false" => {
+            if !args.is_empty() {
+                return Err(err("XPST0017", "false expects no arguments"));
+            }
+            Ok(vec![Item::Bool(false)])
+        }
 
         // ---- strings ----
         "string" => {
@@ -347,8 +376,18 @@ pub fn call_builtin(runtime: &mut Runtime, name: &str, args: Vec<Sequence>, ctx:
             Ok(vec![Item::String(normalized)])
         }
         "analyze-string" => analyze_string(&args),
-        "upper-case" => Ok(vec![Item::String(s_or_ctx(&args, 0, ctx).to_uppercase())]),
-        "lower-case" => Ok(vec![Item::String(s_or_ctx(&args, 0, ctx).to_lowercase())]),
+        "upper-case" => {
+            if args.len() != 1 {
+                return Err(err("XPST0017", "upper-case expects exactly one argument"));
+            }
+            Ok(vec![Item::String(s_arg(&args, 0).to_uppercase())])
+        }
+        "lower-case" => {
+            if args.len() != 1 {
+                return Err(err("XPST0017", "lower-case expects exactly one argument"));
+            }
+            Ok(vec![Item::String(s_arg(&args, 0).to_lowercase())])
+        }
         "characters" => Ok(s_arg(&args, 0)
             .chars()
             .map(|character| Item::String(character.to_string()))
@@ -380,6 +419,17 @@ pub fn call_builtin(runtime: &mut Runtime, name: &str, args: Vec<Sequence>, ctx:
                 Err(_) => Ok(Vec::new()),
             }
         }
+        "random-number-generator" => {
+            let state = match first(&args, 0) {
+                Some(item) => rng_seed(item.string_value().as_str()),
+                None => SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map(|duration| duration.as_nanos() as u64)
+                    .unwrap_or(0x9e3779b97f4a7c15)
+                    ^ 0xa5a5a5a5a5a5a5a5,
+            };
+            Ok(vec![rng_map(state, 0)])
+        }
         "index-where" => {
             let seq = args.first().cloned().unwrap_or_default();
             let func = args.get(1).cloned().unwrap_or_default();
@@ -393,13 +443,25 @@ pub fn call_builtin(runtime: &mut Runtime, name: &str, args: Vec<Sequence>, ctx:
             Ok(out)
         }
         "concat" => {
+            if args.len() < 2 {
+                return Err(err("XPST0017", "concat expects at least two arguments"));
+            }
             let mut out = String::new();
-            for (i, _) in args.iter().enumerate() {
+            for (i, argument) in args.iter().enumerate() {
+                if argument.len() > 1 {
+                    return Err(err("XPTY0004", "concat arguments must be single items"));
+                }
                 out.push_str(&s_arg(&args, i));
             }
             Ok(vec![Item::String(out)])
         }
         "string-join" => {
+            if args.is_empty() || args.len() > 2 {
+                return Err(err("XPST0017", "string-join expects one or two arguments"));
+            }
+            if args.len() == 2 && args[1].len() != 1 {
+                return Err(err("XPTY0004", "string-join separator must be a single string"));
+            }
             let seq = args.first().cloned().unwrap_or_default();
             let sep = if args.len() > 1 { s_arg(&args, 1) } else { String::new() };
             let joined = json_joined_string(&seq, &sep, runtime.json_implicit_ops())
@@ -646,6 +708,7 @@ pub fn call_builtin(runtime: &mut Runtime, name: &str, args: Vec<Sequence>, ctx:
                 "round" => (f + 0.5).floor(),
                 _ => f.round_ties_even(),
             };
+            let r = if r == 0.0 && f.is_sign_negative() { -0.0 } else { r };
             Ok(vec![Item::Float(r)])
         }
         "sum" => {
@@ -1272,6 +1335,36 @@ pub fn call_builtin(runtime: &mut Runtime, name: &str, args: Vec<Sequence>, ctx:
         "hours-from-dateTime" | "hours-from-time" => Ok(vec![Item::Int(Local::now().hour() as i64)]),
         "minutes-from-dateTime" | "minutes-from-time" => Ok(vec![Item::Int(Local::now().minute() as i64)]),
         "seconds-from-dateTime" | "seconds-from-time" => Ok(vec![Item::Float(Local::now().second() as f64)]),
+        "timezone-from-dateTime" | "timezone-from-date" | "timezone-from-time" => {
+            let value = s_arg(&args, 0);
+            let offset = if value.ends_with('Z') {
+                Some(0i64)
+            } else if value.len() >= 6 {
+                let tail = &value[value.len() - 6..];
+                let bytes = tail.as_bytes();
+                if matches!(bytes[0], b'+' | b'-') && bytes[3] == b':' {
+                    let hours = tail[1..3].parse::<i64>().ok();
+                    let minutes = tail[4..6].parse::<i64>().ok();
+                    hours.zip(minutes).map(|(h, m)| {
+                        let magnitude = h * 3600 + m * 60;
+                        if bytes[0] == b'-' { -magnitude } else { magnitude }
+                    })
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            Ok(offset
+                .map(|seconds| {
+                    Item::Typed(
+                        Box::new(Item::Float(seconds as f64)),
+                        "xs:dayTimeDuration".to_string(),
+                    )
+                })
+                .into_iter()
+                .collect())
+        }
         "string-to-dateTime" | "dateTime" => Ok(vec![Item::String(s_arg(&args, 0))]),
         "format-dateTime" | "format-date" | "format-time" => format_date_function(local, &args),
         "adjust-dateTime-to-timezone" => adjust_datetime_timezone(&args),
@@ -2071,7 +2164,8 @@ fn xs_constructor(local: &str, args: &[Sequence], annotate: bool) -> XResult<Seq
     };
     let typed_for_arithmetic = matches!(
         local,
-        "decimal" | "double" | "float" | "date" | "dateTime" | "time" | "yearMonthDuration" | "dayTimeDuration" | "duration"
+        "decimal" | "double" | "float" | "date" | "dateTime" | "time" | "yearMonthDuration"
+        | "dayTimeDuration" | "duration" | "QName" | "base64Binary" | "hexBinary"
     );
     if annotate || typed_for_arithmetic {
         Ok(vec![Item::Typed(Box::new(result), format!("xs:{}", local))])
@@ -3824,6 +3918,80 @@ fn xslt_builtin(args: &[Sequence]) -> XResult<Sequence> {
     } else {
         Ok(vec![Item::String(output)])
     }
+}
+
+fn rng_seed(text: &str) -> u64 {
+    let mut state = 0xcbf29ce484222325u64;
+    for byte in text.as_bytes() {
+        state ^= u64::from(*byte);
+        state = state.wrapping_mul(0x100000001b3);
+    }
+    state ^ 0x9e3779b97f4a7c15 | 1
+}
+
+fn rng_next(state: &mut u64) -> u64 {
+    let mut value = *state;
+    value ^= value >> 12;
+    value ^= value << 25;
+    value ^= value >> 27;
+    *state = value;
+    value.wrapping_mul(0x2545f4914f6cdd1d)
+}
+
+fn rng_unit(state: u64, counter: u64) -> f64 {
+    let mut local = state ^ counter.wrapping_mul(0x9e3779b97f4a7c15) | 1;
+    ((rng_next(&mut local) >> 11) as f64) / ((1u64 << 53) as f64)
+}
+
+fn rng_map(state: u64, counter: u64) -> Item {
+    let next_name = format!("__rx_rng_next_{:x}_{}", state, counter);
+    let permute_name = format!("__rx_rng_permute_{:x}_{}", state, counter);
+    Item::Object(vec![
+        ("number".to_string(), vec![Item::Float(rng_unit(state, counter))]),
+        (
+            "next".to_string(),
+            vec![Item::Function(std::rc::Rc::new(FunctionValue::named(
+                &next_name, 0,
+            )))],
+        ),
+        (
+            "permute".to_string(),
+            vec![Item::Function(std::rc::Rc::new(FunctionValue::named(
+                &permute_name, 1,
+            )))],
+        ),
+    ])
+}
+
+fn rng_encoded_call(local: &str, args: &[Sequence]) -> XResult<Sequence> {
+    let (kind, encoded) = if let Some(rest) = local.strip_prefix("__rx_rng_next_") {
+        ("next", rest)
+    } else if let Some(rest) = local.strip_prefix("__rx_rng_permute_") {
+        ("permute", rest)
+    } else {
+        return Err(err("XPST0017", "unknown random-number-generator function"));
+    };
+    let (state_text, counter_text) = encoded
+        .rsplit_once('_')
+        .ok_or_else(|| err("XPST0017", "invalid random-number-generator function"))?;
+    let state = u64::from_str_radix(state_text, 16)
+        .map_err(|_| err("XPST0017", "invalid random-number-generator state"))?;
+    let counter = counter_text
+        .parse::<u64>()
+        .map_err(|_| err("XPST0017", "invalid random-number-generator counter"))?;
+    if kind == "next" {
+        return Ok(vec![rng_map(
+            state,
+            counter.wrapping_add(1),
+        )]);
+    }
+    let mut values = args.first().cloned().unwrap_or_default();
+    let mut shuffle_state = state ^ counter.wrapping_mul(0x9e3779b97f4a7c15) | 1;
+    for index in (1..values.len()).rev() {
+        let other = (rng_next(&mut shuffle_state) % (index as u64 + 1)) as usize;
+        values.swap(index, other);
+    }
+    Ok(values)
 }
 
 // ---------------------------------------------------------------------------

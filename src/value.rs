@@ -71,6 +71,11 @@ impl Item {
                     return format_day_time_duration(seconds);
                 }
             }
+            if matches!(annotation.as_str(), "xs:float" | "xs:double") {
+                if let Some(value) = inner.to_number() {
+                    return format_xpath_float(value);
+                }
+            }
         }
         match self.untyped() {
             Item::Node(n) => n.string_value(),
@@ -227,6 +232,24 @@ pub fn format_double(f: f64) -> String {
     } else {
         s
     }
+}
+
+/// Canonical-ish lexical form used when casting xs:double/xs:float to string.
+pub fn format_xpath_float(f: f64) -> String {
+    if !f.is_finite() || f == 0.0 {
+        return format_double(f);
+    }
+    let magnitude = f.abs();
+    if magnitude >= 1_000_000.0 || magnitude < 0.000001 {
+        let scientific = format!("{:E}", f);
+        if let Some((mantissa, exponent)) = scientific.split_once('E') {
+            if mantissa.contains('.') {
+                return scientific;
+            }
+            return format!("{}.0E{}", mantissa, exponent);
+        }
+    }
+    format_double(f)
 }
 
 /// Parse an exact XPath decimal value and retain its `xs:decimal` annotation.
