@@ -154,6 +154,10 @@ pub struct Runtime {
     /// commonly reused inside FLWOR loops; compiling them on every call was a
     /// measurable hot-path cost.
     pub regex_cache: HashMap<(String, String), regex::Regex>,
+    /// Schema type annotations for validated documents, keyed by document
+    /// sequence and element node id. `None` records a schema-typed complex
+    /// element (an annotation without a single simple type code).
+    pub schema_types: HashMap<(u64, usize), Option<xsd_schema::XmlTypeCode>>,
 }
 
 impl Runtime {
@@ -181,6 +185,7 @@ impl Runtime {
             stdin_read_buffer,
             pattern_sibling_orders: HashMap::new(),
             regex_cache: HashMap::new(),
+            schema_types: HashMap::new(),
         };
         // Command line / environment variables.
         let cli_vars = rt.config.cli_variables.clone();

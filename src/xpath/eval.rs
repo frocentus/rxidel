@@ -888,6 +888,12 @@ impl Runtime {
         let mut current: Sequence = match base {
             PathBase::Context => match ctx.context_item() {
                 Some(it) => vec![it.clone()],
+                None if steps.first().is_some_and(|step| step.axis == Axis::SelfAxis) => {
+                    return Err(XError::new(
+                        "XPDY0002",
+                        "context item is absent for a context-based path",
+                    ));
+                }
                 None => Vec::new(),
             },
             PathBase::Root => {

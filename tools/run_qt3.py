@@ -111,7 +111,7 @@ def environment_is_supported(
     seen: set[str] | None = None,
 ) -> tuple[bool, dict[str, object], str]:
     """Return (supported, environment description, reason)."""
-    empty: dict[str, object] = {"namespaces": [], "params": [], "sources": []}
+    empty: dict[str, object] = {"namespaces": [], "params": [], "sources": [], "schemas": []}
     if env is None:
         return True, empty, ""
     seen = set() if seen is None else seen
@@ -123,6 +123,7 @@ def environment_is_supported(
     namespaces: list[tuple[str, str]] = []
     params: list[tuple[str, str]] = []
     sources: list[str] = []
+    schemas: list[str] = []
     for child in env:
         kind = local_name(child)
         if kind in {"description", "created"}:
@@ -149,11 +150,16 @@ def environment_is_supported(
             sources.append(filename)
             continue
         if kind == "schema":
-            # Load the source as an untyped document. Schema-aware PSVI typing
-            # is not available; tests that truly need it must fail visibly.
+            filename = child.get("file")
+            if not filename:
+                return False, empty, "schema without file"
+            schemas.append(filename)
             continue
         return False, empty, f"environment feature {kind}"
-    return True, {"namespaces": namespaces, "params": params, "sources": sources}, ""
+    return True, {
+        "namespaces": namespaces, "params": params, "sources": sources,
+        "schemas": schemas,
+    }, ""
 
 
 def dependency_supported(test_case: ET.Element, set_root: ET.Element) -> tuple[bool, str]:
@@ -473,6 +479,7 @@ def main() -> int:
             namespaces = env_info["namespaces"]
             params = env_info["params"]
             source_files = env_info["sources"]
+            schema_files = env_info["schemas"]
             query = test_case.findtext("q:test", default="", namespaces=NS)
             result_spec = test_case.find("q:result", NS)
             if not query.strip() or result_spec is None:
@@ -511,7 +518,37 @@ def main() -> int:
                 counts["skipped"] += 1
                 report["skipped"].append({"case": label, "reason": missing_source})
                 continue
+            schema_text = None
+            for schema_file in schema_files:
+                schema_path = next(
+                    (
+                        candidate_path
+                        for candidate_path in (
+                            (path.parent / schema_file).resolve(),
+                            (suite_dir / schema_file).resolve(),
+                        )
+                        if candidate_path.is_file()
+                    ),
+                    None,
+                )
+                if schema_path is None or suite_dir.resolve() not in schema_path.parents:
+                    missing_source = f"missing/unsafe schema {schema_file!r}"
+                    break
+                schema_text = schema_path.read_text(encoding="utf-8")
+                break
+            if missing_source:
+                counts["skipped"] += 1
+                report["skipped"].append({"case": label, "reason": missing_source})
+                continue
             parameter_prolog, query = apply_parameters(query, params)
+            if schema_text is not None:
+                escaped_schema = schema_text.replace('"', '""')
+                query = (
+                    'if (x:validate-xsd((.), "' + escaped_schema + '")) '
+                    'then (' + query + ') '
+                    'else error(QName("http://www.w3.org/2005/xqt-errors","FODC0002"), '
+                    '"source document failed XSD validation")'
+                )
             version = legacy_version(test_case, test_set)
             version_prolog = f'xquery version "{version}";\n' if version else ""
             namespace_prolog = "".join(
@@ -577,9 +614,9 @@ def main() -> int:
         "This is a self-contained subset result. Source documents, external "
         "parameters, assertion types, higher-order functions, legacy modes, UCA "
         "fallback, schema environments and Unicode-version cases are executed. "
-        "Schema environments use untyped source documents, so tests needing PSVI "
-        "fail visibly instead of being skipped. Any remaining skipped case is "
-        "unmeasured, neither passed nor failed. This is not a full QT3 conformance score.",
+        "Schema environments validate their source documents and attach basic "
+        "schema-aware string typing. Any remaining skipped case is unmeasured, "
+        "neither passed nor failed. This is not a full QT3 conformance score.",
         "",
         "## Test sets",
         "",

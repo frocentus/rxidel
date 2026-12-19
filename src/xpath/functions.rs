@@ -186,6 +186,40 @@ fn node_arg_or_err(args: &[Sequence], ctx: &EvalCtx, fname: &str) -> XResult<Nod
     ctx_node(args, ctx).ok_or_else(|| err("XPTY0004", format!("{} requires a node argument", fname)))
 }
 
+fn schema_code_is_string(code: xsd_schema::XmlTypeCode) -> bool {
+    use xsd_schema::XmlTypeCode::*;
+    matches!(
+        code,
+        String
+            | NormalizedString
+            | Token
+            | Language
+            | NmToken
+            | Name
+            | NCName
+            | Id
+            | IdRef
+            | Entity
+            | AnyUri
+    )
+}
+
+/// XDM string value of a schema-typed node. Ignorable whitespace-only text
+/// nodes in element-only content do not contribute to the typed string value.
+fn schema_string_value(node: &NodeRef) -> String {
+    if node.is_text() {
+        return node.string_value();
+    }
+    let mut out = String::new();
+    for child in node.children() {
+        if child.is_text() && child.string_value().chars().all(|ch| ch.is_whitespace()) {
+            continue;
+        }
+        out.push_str(&schema_string_value(&child));
+    }
+    out
+}
+
 fn ctx_size_based<F>(args: &[Sequence], ctx: &EvalCtx, mut f: F) -> Sequence
 where
     F: FnMut(&Item, usize, usize) -> Sequence,
@@ -458,7 +492,42 @@ pub fn call_builtin(runtime: &mut Runtime, name: &str, args: Vec<Sequence>, ctx:
             {
                 return Err(err("FOTY0013", "string-length cannot atomize a function item"));
             }
-            let s = s_or_ctx(&args, 0, ctx);
+            let schema_mode = !runtime.schema_types.is_empty();
+            let s = if args.len() == 1 {
+                if let Some(item) = args[0].first() {
+                    if let Some(node) = item.as_node() {
+                        if let Some(annotation) = runtime.schema_types.get(&(node.doc.seq, node.id)) {
+                            if let Some(code) = annotation {
+                                if !schema_code_is_string(*code) {
+                                    return Err(err(
+                                        "XPTY0004",
+                                        "schema-typed value cannot be converted to xs:string",
+                                    ));
+                                }
+                            } else {
+                                return Err(err(
+                                    "FOTY0012",
+                                    "cannot atomize a schema-typed complex element",
+                                ));
+                            }
+                        }
+                    } else if schema_mode && !matches!(item.untyped(), Item::String(_)) {
+                        return Err(err(
+                            "XPTY0004",
+                            "string-length argument is not an xs:string in schema-aware mode",
+                        ));
+                    }
+                }
+                s_arg(&args, 0)
+            } else if let Some(node) = ctx.context_item().and_then(Item::as_node) {
+                if runtime.schema_types.contains_key(&(node.doc.seq, node.id)) {
+                    schema_string_value(node)
+                } else {
+                    node.string_value()
+                }
+            } else {
+                s_or_ctx(&args, 0, ctx)
+            };
             Ok(vec![Item::Int(s.chars().count() as i64)])
         }
         "normalize-space" => {
@@ -1616,7 +1685,7 @@ pub fn call_builtin(runtime: &mut Runtime, name: &str, args: Vec<Sequence>, ctx:
         "transform" => transform_builtin(runtime, &args, ctx),
         "replace-nodes" => replace_nodes_builtin(runtime, &args, ctx),
         "request-decode" => request_decode_builtin(&args),
-        "validate-xsd" => xsd_validate_builtin(&args),
+        "validate-xsd" => xsd_validate_builtin(runtime, &args),
         "xslt" => xslt_builtin(&args),
         "garbage-collect" => Ok(Vec::new()),
         "request" => x_request(runtime, &args, ctx),
@@ -4029,11 +4098,30 @@ fn replace_nodes_builtin(runtime: &mut Runtime, args: &[Sequence], ctx: &EvalCtx
     Ok(out)
 }
 
-fn xsd_validate_builtin(args: &[Sequence]) -> XResult<Sequence> {
+fn xsd_validate_builtin(runtime: &mut Runtime, args: &[Sequence]) -> XResult<Sequence> {
     use xsd_schema::validation::{
-        drive_quick_xml, CollectingValidationSink, SchemaValidator, ValidationFlags,
+        drive_quick_xml_with, CollectingValidationSink, SchemaInfo, SchemaValidator,
+        ValidationEventHandler, ValidationFlags,
     };
+    use xsd_schema::ids::TypeKey;
     use xsd_schema::{load_and_process_schema, SchemaSet};
+
+    struct TypeCollector {
+        types: Vec<Option<TypeKey>>,
+    }
+
+    impl ValidationEventHandler for TypeCollector {
+        type Error = std::convert::Infallible;
+
+        fn after_element(
+            &mut self,
+            _view: xsd_schema::validation::ElementStartView<'_>,
+            info: &SchemaInfo,
+        ) -> Result<(), Self::Error> {
+            self.types.push(info.schema_type);
+            Ok(())
+        }
+    }
 
     let node = first(args, 0)
         .and_then(|item| item.as_node())
@@ -4052,16 +4140,53 @@ fn xsd_validate_builtin(args: &[Sequence]) -> XResult<Sequence> {
     let mut errors = Vec::new();
     let mut warnings = Vec::new();
     let instance = node.outer_xml();
-    let drive_result = {
+    let mut collector = TypeCollector { types: Vec::new() };
+    let (drive_result, end_result) = {
         let sink = CollectingValidationSink {
             errors: &mut errors,
             warnings: &mut warnings,
         };
         let mut runtime = validator.start_run(sink);
-        drive_quick_xml(instance.as_bytes(), &mut runtime, &schema_set)
+        let driven = drive_quick_xml_with(
+            instance.as_bytes(),
+            &mut runtime,
+            &schema_set,
+            &mut collector,
+        );
+        let ended = if driven.is_ok() {
+            runtime.end_validation()
+        } else {
+            Ok(())
+        };
+        (driven, ended)
     };
     drive_result
-        .map_err(|error| err("FODC0006", format!("cannot parse XML instance: {}", error)))?;
+        .map_err(|error| err("FODC0006", format!("cannot parse XML instance: {:?}", error)))?;
+    end_result
+        .map_err(|error| err("FODC0006", format!("cannot finish XML validation: {}", error)))?;
+    if errors.is_empty() {
+        fn elements(node: &NodeRef, out: &mut Vec<NodeRef>) {
+            if node.is_element() {
+                out.push(node.clone());
+            }
+            for child in node.children() {
+                elements(&child, out);
+            }
+        }
+        let mut document_elements = Vec::new();
+        elements(node, &mut document_elements);
+        if document_elements.len() == collector.types.len() {
+            runtime
+                .schema_types
+                .retain(|(document_sequence, _), _| *document_sequence != node.doc.seq);
+            for (element, type_key) in document_elements.iter().zip(collector.types.iter()) {
+                let code = type_key
+                    .and_then(|key| key.as_simple())
+                    .and_then(|simple| schema_set.get_type_code(simple));
+                runtime.schema_types.insert((element.doc.seq, element.id), code);
+            }
+        }
+    }
     Ok(vec![Item::Bool(errors.is_empty())])
 }
 

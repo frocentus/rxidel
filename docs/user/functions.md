@@ -353,8 +353,14 @@ supported.
 schema supplied inline or as a filesystem path. It returns `true()` when the
 instance has no schema-validation errors and `false()` otherwise. Schema
 compilation or XML parsing errors raise an XPath error. Validation uses
-`xsd-schema` 0.4 with its default XSD 1.0 feature set; XSD 1.1 features and
-schema-aware type annotations/PSVI output are not exposed.
+`xsd-schema` 0.4 with its default XSD 1.0 feature set. On success, resolved
+schema types are attached to the nodes of that in-memory document for the
+built-in schema-aware string handling: element-only ignorable whitespace is
+excluded from the typed string value, complex/QName element arguments are
+rejected where a string is required, and non-string atomic arguments are
+rejected when a schema context is active. This is a focused schema-aware layer
+for string typing, not a complete PSVI or schema-aware XQuery implementation;
+XSD 1.1 and general typed atomization/comparison are not exposed.
 
 `x:xslt($source-node, $stylesheet)` runs an XSLT transformation using
 `weft-xpath-ir` 0.3 and returns a document node for XML output or a string for

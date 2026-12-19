@@ -190,6 +190,10 @@ fn xsd_validation_and_xslt_modules() {
         r#"let $xsl := '<xsl:stylesheet xmlns:xsl="http://www.w3.org/1999/XSL/Transform" version="1.0"><xsl:template match="/"><out><xsl:value-of select="count(//i)"/></out></xsl:template></xsl:stylesheet>' return serialize(x:xslt(parse-xml('<d><i/><i/></d>'), $xsl), map{"method":"xml"})"#,
         "<out>2</out>\n",
     );
+    assert_xquery(
+        r#"let $xsd := '<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"><xs:element name="root"><xs:complexType><xs:sequence><xs:element name="x" type="xs:string" maxOccurs="unbounded"/></xs:sequence></xs:complexType></xs:element></xs:schema>', $doc := parse-xml('<root> <x>ab</x> <x>cd</x> </root>') return (x:validate-xsd($doc, $xsd), $doc/root/string-length())"#,
+        "true\n4\n",
+    );
 }
 
 #[test]
@@ -225,6 +229,17 @@ fn uca_primary_accent_folding_and_blanked_alternate() {
     assert_xquery(
         r#"fn:contains("database", "däta", "http://www.w3.org/2013/collation/UCA?lang=en;strength=primary"), fn:starts-with("Database", "data", "http://www.w3.org/2013/collation/UCA?lang=en;strength=primary"), fn:ends-with("database", "bäse", "http://www.w3.org/2013/collation/UCA?lang=en;strength=primary"), fn:contains("abc-def", "abcdef", "http://www.w3.org/2013/collation/UCA?lang=en;alternate=blanked"), fn:contains("abcdef", "c-d", "http://www.w3.org/2013/collation/UCA?lang=en;alternate=blanked")"#,
         "true\ntrue\ntrue\ntrue\ntrue\n",
+    );
+}
+
+#[test]
+fn closure_without_context_item_raises_absent_context_error() {
+    let output = run_xquery("let $f := function() { fn:boolean(.) } return $f()");
+    assert!(!output.status.success(), "closure must not silently yield false");
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("XPDY0002"),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
     );
 }
 
