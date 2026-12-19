@@ -260,8 +260,9 @@ approximate results:
   implemented; complex multipage catch wildcards may still differ from
   upstream. See [Multipage templates](multipage.md) for the action-level
   `<try>`/`<catch>` model.
-- `tumbling window` / `sliding window` syntax is parsed only in an
-  approximate form; window start/end conditions are not fully evaluated.
+- `tumbling window` / `sliding window` evaluate `start`/`end` conditions,
+  `at` position variables and the window variable. Previous/next item
+  bindings are parsed but not yet exposed.
 - XML Schema validation, schema-aware types, XQuery Update Facility operations
   and full static type checking are not implemented. Type annotations are
   supported only as syntactic metadata in most places.

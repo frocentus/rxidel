@@ -27,7 +27,7 @@ Start with the [documentation index](docs/README.md).
 
 ### Query languages
 
-* **XPath 3.x / XQuery 3.x** — paths and axes, predicates, functions, FLWOR (`for`/`let`/`where`/`group by`/`order by`/`count`/`return`), `if`, `switch`, `typeswitch`, quantified expressions, sequence and range operators, simple map (`!`), arrow expressions, direct and computed node constructors, maps, arrays and lookups, inline functions, prolog variables/functions and module imports, expression `try`/`catch` and pattern destructuring. Window-clause syntax is parsed but not fully evaluated. Namespace-aware name tests/constructors, `declare default element namespace`, base URI/context item/boundary-space declarations and version/extension modes are supported.
+* **XPath 3.x / XQuery 3.x** — paths and axes, predicates, functions, FLWOR (`for`/`let`/`where`/`group by`/`order by`/`count`/`return`), `if`, `switch`, `typeswitch`, quantified expressions, sequence and range operators, simple map (`!`), arrow expressions, direct and computed node constructors, maps, arrays and lookups, inline functions, prolog variables/functions and module imports, expression `try`/`catch` and pattern destructuring. Tumbling and sliding windows evaluate start/end conditions, `at` positions and the window variable. Namespace-aware name tests/constructors, `declare default element namespace`, base URI/context item/boundary-space declarations and version/extension modes are supported.
 * **Selected standard 3.1 helpers** — `map:find()`, `array:for-each-pair()` and `unparsed-text-available()`, in addition to the broader map/array/string/document function subset.
 * **Xidel extensions** — bare assignments (`name := value`), `extract()`, `join()`, `css()`, `eval()`, `outer-xml()`/`inner-html()` and the `x:`/`pxp:` family, dynamic array calls such as `$json()`, dot-property access on JSON, XQuery-style entity references in XQuery/auto mode, and JSONiq object/array literals.
 * **JSONiq / JSON modes** — `standard`, `jsoniq`, `unified` (default) and `deprecated`, including their differing object/array/null semantics.
@@ -198,22 +198,23 @@ complete:
 * Grouping/follow ordering combinations not covered by the converted
   fixtures.
 * Some deeper multipage action/request-object edge cases.
-* JSON-mode approximations beyond the measured fixtures and date/time
-  operations.
-* Full XPath 2.0/XQuery 1.0 semantics behind the version modes, and newer
-  standard functions such as `analyze-string`, `normalize-unicode`,
-  `json-to-xml`/`xml-to-json` and collection APIs.
+* JSON-mode approximations beyond the measured fixtures, and the full XML
+  Schema date/time/duration type system beyond the implemented constructors,
+  arithmetic, formatting and timezone helpers.
+* Full XPath 2.0/XQuery 1.0 semantics behind the version modes, and standard
+  functions such as `json-to-xml`/`xml-to-json` and collection APIs.
 * Raw/binary POST-file bodies, dynamic `--download` destinations, general
-  inter-request `--wait` delays, and output key-order/color styling.
+  output key-order/color styling.
 
 A direct differential run against Xidel 0.9.8 closed the previously documented
 gaps around pattern controls (`t:switch`, `t:else`, `t:siblings`, `t:meta`,
 template namespaces), named variables in follow patterns, multipage literal
 values, multipart `form()` requests, `x:clear-log()`, UTF-16 I/O, piped
 `read()`, compact JSON, `--print-variables final`, `--strict-type-checking`,
-`--no-extended-json` and `--xmlns`. The remaining confirmed 0.9.8 differences
-are the language/Unicode/date-time/window features listed below and the
-general `--wait` delay.
+`--no-extended-json` and `--xmlns`. A second pass also closed the confirmed
+0.9.8 gaps for `analyze-string`, `normalize-unicode`, `format-dateTime`,
+`adjust-dateTime-to-timezone`, date plus year-month duration arithmetic,
+window `start at`/`end at` bindings and general inter-request `--wait`.
 
 
 Unknown options fail explicitly. Options listed as compatibility-only in the

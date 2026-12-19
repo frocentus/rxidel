@@ -144,7 +144,7 @@ supported action element subset and its limitations.
 | `--print-received-headers` | Print response headers to stderr |
 | `--error-handling RULES` | Comma-separated `CODE=ACTION` rules with actions `accept`, `retry`, `skip`, `abort` or `ignore`; first match wins, `x` is a digit wildcard and `*` matches any code |
 | `--compressed` | Accepted for compatibility; no effect (decompression is built in) |
-| `--wait SECONDS` | Delay between retry attempts; general inter-follow delay is not implemented |
+| `--wait SECONDS` | Delay between consecutive HTTP requests and between retry attempts |
 | `--raw-url` | Accepted for compatibility; no effect |
 
 The HTTP client follows redirects and shares an in-memory RFC 6265 cookie jar

@@ -136,21 +136,22 @@ and `array:for-each()`.
 
 ### Date/time (partial)
 
-The following functions are present but date/time support is limited rather
-than a complete W3C implementation:
+The following functions implement the commonly used date/time subset. The
+full W3C type model is still not complete:
 
 `current-date()`, `current-dateTime()`, `current-time()`,
 `implicit-timezone()`, `dateTime()`, `string-to-dateTime()`,
+`format-dateTime()`, `format-date()`, `format-time()`,
+`adjust-dateTime-to-timezone()`,
 `year-from-date()`, `year-from-dateTime()`, `month-from-date()`,
 `month-from-dateTime()`, `day-from-date()`, `day-from-dateTime()`,
 `hours-from-dateTime()`, `hours-from-time()`, `minutes-from-dateTime()`,
 `minutes-from-time()`, `seconds-from-dateTime()`, `seconds-from-time()`
 
-Duration arithmetic, timezone adjustment, date formatting and the full
-`xs:date`/`xs:time`/`xs:dateTime`/`xs:duration` type model are not implemented.
-Several extraction helpers are approximate; do not rely on them for calendar
-or date arithmetic. Use ordinary string operations for date manipulation in
-queries.
+`xs:date(...) + xs:yearMonthDuration(...)` is implemented, including end-of-month
+clamping. Date/time formatting supports numeric picture components (`[Y]`,
+`[M01]`, `[D01]`, `[H]`, `[m]`, `[s]` and related widths); arbitrary named-month
+or locale pictures and the full `xs:duration`/timezone model are not complete.
 
 ### Type constructors
 
@@ -286,9 +287,9 @@ x:call-action("details")
 
 The following categories exist in the upstream function list but are not
 complete here: full XML Schema/type functions and validation,
-`normalize-unicode`, `analyze-string`, collation-key APIs, collections,
+collation-key APIs, collections,
 `idref`/`element-with-id`, random-number-generator, `json-to-xml`/`xml-to-json`,
-`load-xquery-module`, date/time formatting and duration/timezone arithmetic,
+`load-xquery-module`, full duration/timezone arithmetic,
 and the `x:replace-nodes`/`x:transform-nodes` family. See the
 [compatibility guide](../project/compatibility.md) for what this means for
 upstream test coverage.

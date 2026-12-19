@@ -6,7 +6,7 @@ use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 static NEXT_TMP: AtomicU64 = AtomicU64::new(0);
 
@@ -665,6 +665,82 @@ fn strict_type_checking_no_extended_json_and_xmlns() {
             "namespace-uri(<ex:a/>)",
         ]),
         "http://example.com/ns\n",
+    );
+}
+
+#[test]
+fn unicode_dates_and_window_at_variables() {
+    assert_stdout(
+        &run(&[
+            "--xquery",
+            r#"analyze-string("abc123def", "[0-9]+")"#,
+        ]),
+        "abc123def\n",
+    );
+    assert_stdout(
+        &run(&[
+            "--xquery",
+            r#"local-name(analyze-string("abc123def", "[0-9]+")/*[local-name() = "match"])"#,
+        ]),
+        "match\n",
+    );
+    assert_stdout(
+        &run(&[
+            "--xquery",
+            r#"normalize-unicode(codepoints-to-string((65, 778)), "NFC")"#,
+        ]),
+        "Å\n",
+    );
+    assert_stdout(
+        &run(&[
+            "--xquery",
+            r#"format-dateTime(xs:dateTime("2020-01-02T03:04:05"), "[Y]-[M01]-[D01]")"#,
+        ]),
+        "2020-01-02\n",
+    );
+    assert_stdout(
+        &run(&[
+            "--xquery",
+            r#"xs:date("2020-01-31") + xs:yearMonthDuration("P1M")"#,
+        ]),
+        "2020-02-29\n",
+    );
+    assert_stdout(
+        &run(&[
+            "--xquery",
+            r#"adjust-dateTime-to-timezone(xs:dateTime("2020-01-02T03:04:05"), xs:dayTimeDuration("-PT5H"))"#,
+        ]),
+        "2020-01-02T03:04:05-05:00\n",
+    );
+    assert_stdout(
+        &run(&[
+            "--xquery",
+            r#"for tumbling window $w in (1 to 6) start at $s when $s mod 2 = 1 end at $e when $e mod 2 = 0 return string-join(for $x in $w return string($x), ",")"#,
+        ]),
+        "1,2\n3,4\n5,6\n",
+    );
+}
+
+#[test]
+fn wait_delays_subsequent_requests() {
+    let first = EchoServer::start();
+    let second = EchoServer::start();
+    let started = Instant::now();
+    assert_stdout(
+        &run(&[
+            "--wait",
+            "0.08",
+            &first.url(),
+            &second.url(),
+            "-e",
+            "//method",
+        ]),
+        "GET\nGET\n",
+    );
+    assert!(
+        started.elapsed() >= Duration::from_millis(70),
+        "two requests with --wait 0.08 completed too quickly: {:?}",
+        started.elapsed()
     );
 }
 

@@ -299,6 +299,25 @@ pub fn call_builtin(runtime: &mut Runtime, name: &str, args: Vec<Sequence>, ctx:
             let out = s.split_whitespace().collect::<Vec<_>>().join(" ");
             Ok(vec![Item::String(out)])
         }
+        "normalize-unicode" => {
+            use unicode_normalization::UnicodeNormalization;
+            let input = s_or_ctx(&args, 0, ctx);
+            let form = if args.len() > 1 {
+                s_arg(&args, 1).trim().to_ascii_uppercase()
+            } else {
+                "NFC".to_string()
+            };
+            let normalized = match form.as_str() {
+                "" => input,
+                "NFC" => input.nfc().collect(),
+                "NFD" => input.nfd().collect(),
+                "NFKC" => input.nfkc().collect(),
+                "NFKD" => input.nfkd().collect(),
+                _ => return Err(err("FOCH0003", format!("unsupported normalization form `{}`", form))),
+            };
+            Ok(vec![Item::String(normalized)])
+        }
+        "analyze-string" => analyze_string(&args),
         "upper-case" => Ok(vec![Item::String(s_or_ctx(&args, 0, ctx).to_uppercase())]),
         "lower-case" => Ok(vec![Item::String(s_or_ctx(&args, 0, ctx).to_lowercase())]),
         "concat" => {
@@ -1076,6 +1095,8 @@ pub fn call_builtin(runtime: &mut Runtime, name: &str, args: Vec<Sequence>, ctx:
         "minutes-from-dateTime" | "minutes-from-time" => Ok(vec![Item::Int(Local::now().minute() as i64)]),
         "seconds-from-dateTime" | "seconds-from-time" => Ok(vec![Item::Float(Local::now().second() as f64)]),
         "string-to-dateTime" | "dateTime" => Ok(vec![Item::String(s_arg(&args, 0))]),
+        "format-dateTime" | "format-date" | "format-time" => format_date_function(local, &args),
+        "adjust-dateTime-to-timezone" => adjust_datetime_timezone(&args),
 
         // ---- Xidel / rxidel extensions ----
         "extract" => xidel_extract(&args),
@@ -1175,6 +1196,80 @@ pub fn call_builtin(runtime: &mut Runtime, name: &str, args: Vec<Sequence>, ctx:
             format!("unknown function `{}`", name),
         )),
     }
+}
+
+fn analyze_string(args: &[Sequence]) -> XResult<Sequence> {
+    let input = s_arg(args, 0);
+    let pattern = s_arg(args, 1);
+    let flags = if args.len() > 2 { s_arg(args, 2) } else { String::new() };
+    let regex = build_regex(&pattern, &flags).map_err(|e| err("FORX0002", e))?;
+    if regex.is_match("") {
+        return Err(err("FORX0003", "analyze-string pattern matches the zero-length string"));
+    }
+    let mut inner = String::new();
+    let mut last = 0usize;
+    for captures in regex.captures_iter(&input) {
+        let Some(whole) = captures.get(0) else { continue; };
+        if whole.start() > last {
+            inner.push_str("<fn:non-match>");
+            inner.push_str(&escape_text(&input[last..whole.start()]));
+            inner.push_str("</fn:non-match>");
+        }
+        inner.push_str("<fn:match>");
+        let groups: Vec<(usize, usize, usize)> = captures
+            .iter()
+            .enumerate()
+            .skip(1)
+            .filter_map(|(nr, group)| group.map(|g| (g.start(), g.end(), nr)))
+            .collect();
+        if groups.is_empty() {
+            inner.push_str(&escape_text(whole.as_str()));
+        } else {
+            let mut cursor = whole.start();
+            let mut events: Vec<(usize, i32, usize)> = Vec::new();
+            for (start, end, nr) in groups {
+                events.push((start, 0, nr));
+                events.push((end, 1, nr));
+            }
+            // Open outer (lower group number) first; close inner (higher
+            // group number) first when several captures share a boundary.
+            events.sort_by_key(|(pos, kind, nr)| (*pos, *kind, if *kind == 0 { *nr } else { usize::MAX - *nr }));
+            for (pos, kind, nr) in events {
+                if pos > cursor {
+                    inner.push_str(&escape_text(&input[cursor..pos]));
+                    cursor = pos;
+                }
+                if kind == 0 {
+                    inner.push_str(&format!("<fn:group nr=\"{}\">", nr));
+                } else {
+                    inner.push_str("</fn:group>");
+                }
+            }
+            if cursor < whole.end() {
+                inner.push_str(&escape_text(&input[cursor..whole.end()]));
+            }
+        }
+        inner.push_str("</fn:match>");
+        last = whole.end();
+    }
+    if last < input.len() {
+        inner.push_str("<fn:non-match>");
+        inner.push_str(&escape_text(&input[last..]));
+        inner.push_str("</fn:non-match>");
+    }
+    let xml = format!(
+        "<fn:analyze-string-result xmlns:fn=\"http://www.w3.org/2005/xpath-functions\">{}</fn:analyze-string-result>",
+        inner
+    );
+    let doc = crate::dom::parse_xml_document(&xml, None, InputFormat::Xml)
+        .map_err(|e| err("FODC0006", format!("cannot build analyze-string result: {}", e)))?;
+    let document = NodeRef::document(doc);
+    let root = document
+        .children()
+        .into_iter()
+        .find(|child| child.is_element())
+        .unwrap_or(document);
+    Ok(vec![Item::Node(root)])
 }
 
 fn is_known_builtin(name: &str) -> bool {
@@ -1337,6 +1432,86 @@ fn parse_day_time_duration(text: &str) -> Option<f64> {
     Some(sign * total)
 }
 
+fn format_date_function(local: &str, args: &[Sequence]) -> XResult<Sequence> {
+    let input = s_arg(args, 0);
+    let picture = s_arg(args, 1);
+    let naive = if local == "format-time" {
+        chrono::NaiveTime::parse_from_str(&input, "%H:%M:%S%.f").ok()
+            .map(|time| chrono::NaiveDate::from_ymd_opt(1970, 1, 1).unwrap().and_time(time))
+    } else if local == "format-date" {
+        chrono::NaiveDate::parse_from_str(&input, "%Y-%m-%d").ok()
+            .and_then(|date| date.and_hms_opt(0, 0, 0))
+    } else {
+        chrono::NaiveDateTime::parse_from_str(&input, "%Y-%m-%dT%H:%M:%S%.f").ok()
+            .or_else(|| chrono::DateTime::parse_from_rfc3339(&input).ok().map(|dt| dt.naive_local()))
+    };
+    let Some(value) = naive else {
+        return Err(err("FORG0001", format!("invalid date/time value `{}`", input)));
+    };
+    use chrono::{Datelike, Timelike};
+    let mut out = String::new();
+    let mut rest = picture.as_str();
+    while let Some(start) = rest.find('[') {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 1..];
+        let Some(end) = after.find(']') else {
+            out.push('[');
+            rest = after;
+            continue;
+        };
+        let token = &after[..end];
+        rest = &after[end + 1..];
+        let mut chars = token.chars();
+        let Some(component) = chars.next() else {
+            out.push_str(token);
+            continue;
+        };
+        let spec: String = chars.collect();
+        let digits = spec.chars().take_while(|c| c.is_ascii_digit()).count();
+        let width = if spec.starts_with('0') {
+            digits.max(1)
+        } else {
+            spec[..digits].parse::<usize>().ok().filter(|w| *w > 0).unwrap_or(1)
+        };
+        let numeric = match component {
+            'Y' => Some(value.year() as i64),
+            'M' => Some(value.month() as i64),
+            'D' => Some(value.day() as i64),
+            'H' => Some(value.hour() as i64),
+            'm' => Some(value.minute() as i64),
+            's' => Some(value.second() as i64),
+            'h' => Some(match value.hour() % 12 { 0 => 12, h => h as i64 }),
+            _ => None,
+        };
+        if let Some(number) = numeric {
+            out.push_str(&format!("{:0width$}", number, width = width));
+        } else {
+            out.push('[');
+            out.push_str(token);
+            out.push(']');
+        }
+    }
+    out.push_str(rest);
+    Ok(vec![Item::String(out)])
+}
+
+fn adjust_datetime_timezone(args: &[Sequence]) -> XResult<Sequence> {
+    let input = s_arg(args, 0);
+    let naive = chrono::NaiveDateTime::parse_from_str(&input, "%Y-%m-%dT%H:%M:%S%.f").ok()
+        .or_else(|| chrono::DateTime::parse_from_rfc3339(&input).ok().map(|dt| dt.naive_local()));
+    let Some(naive) = naive else {
+        return Err(err("FORG0001", format!("invalid dateTime value `{}`", input)));
+    };
+    let seconds = first(args, 1).and_then(|item| item.to_number()).unwrap_or(0.0) as i32;
+    let offset = chrono::FixedOffset::east_opt(seconds)
+        .ok_or_else(|| err("FODT0003", "invalid timezone offset"))?;
+    let adjusted = naive.and_local_timezone(offset).single()
+        .ok_or_else(|| err("FODT0001", "cannot apply timezone"))?;
+    Ok(vec![Item::String(
+        adjusted.to_rfc3339_opts(chrono::SecondsFormat::AutoSi, true),
+    )])
+}
+
 fn xs_constructor(local: &str, args: &[Sequence], annotate: bool) -> XResult<Sequence> {
     if args.is_empty() {
         // xs:dateTime() with no args is not standard, but permit empty.
@@ -1385,7 +1560,11 @@ fn xs_constructor(local: &str, args: &[Sequence], annotate: bool) -> XResult<Seq
         }
         _ => Item::String(item.string_value()),
     };
-    if annotate {
+    let typed_for_arithmetic = matches!(
+        local,
+        "date" | "dateTime" | "time" | "yearMonthDuration" | "duration"
+    );
+    if annotate || typed_for_arithmetic {
         Ok(vec![Item::Typed(Box::new(result), format!("xs:{}", local))])
     } else {
         Ok(vec![result])

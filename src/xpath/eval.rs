@@ -638,6 +638,16 @@ impl Runtime {
                         return Ok(vec![Item::Float(left - right)]);
                     }
                 }
+                if op == Add {
+                    if let Some(added) = add_date_year_month_duration(a, b)
+                        .or_else(|| add_date_year_month_duration(b, a))
+                    {
+                        return Ok(vec![Item::Typed(
+                            Box::new(Item::String(added)),
+                            "xs:date".into(),
+                        )]);
+                    }
+                }
                 if self.config.strict_type_checking
                     && !(is_strict_numeric_item(a) && is_strict_numeric_item(b))
                 {
@@ -897,6 +907,74 @@ impl Runtime {
                         for tuple in &tuples {
                             let c = tuple.as_ctx(ctx);
                             let seq = self.eval_expr(&binding.expr, &c)?;
+                            if let Some(window) = &binding.window {
+                                let mut starts = Vec::new();
+                                for index in 0..seq.len() {
+                                    let mut frame = HashMap::new();
+                                    if let Some(at) = &window.start_at {
+                                        frame.insert(at.clone(), vec![Item::Int(index as i64 + 1)]);
+                                    }
+                                    let mut trial_vars = tuple.vars.clone();
+                                    trial_vars.push(frame);
+                                    let trial = EvalCtx {
+                                        focus: c.focus.clone(),
+                                        vars: trial_vars,
+                                    };
+                                    let result = self.eval_expr(&window.start_when, &trial)?;
+                                    if self.effective_boolean(&result)? {
+                                        starts.push(index);
+                                    }
+                                }
+                                let mut windows: Vec<(usize, usize)> = Vec::new();
+                                let mut index = 0usize;
+                                while index < seq.len() {
+                                    if !starts.contains(&index) {
+                                        index += 1;
+                                        continue;
+                                    }
+                                    let start = index;
+                                    let mut last = seq.len().saturating_sub(1);
+                                    if let Some(end_when) = &window.end_when {
+                                        for end in start..seq.len() {
+                                            let mut frame = HashMap::new();
+                                            frame.insert(binding.name.clone(), seq[start..=end].to_vec());
+                                            if let Some(at) = &window.start_at {
+                                                frame.insert(at.clone(), vec![Item::Int(start as i64 + 1)]);
+                                            }
+                                            if let Some(at) = &window.end_at {
+                                                frame.insert(at.clone(), vec![Item::Int(end as i64 + 1)]);
+                                            }
+                                            let mut trial_vars = tuple.vars.clone();
+                                            trial_vars.push(frame);
+                                            let trial = EvalCtx {
+                                                focus: c.focus.clone(),
+                                                vars: trial_vars,
+                                            };
+                                            let result = self.eval_expr(end_when, &trial)?;
+                                            if self.effective_boolean(&result)? {
+                                                last = end;
+                                                break;
+                                            }
+                                        }
+                                    }
+                                    windows.push((start, last));
+                                    index = if window.sliding { index + 1 } else { last + 1 };
+                                }
+                                for (start, last) in windows {
+                                    let mut frame = HashMap::new();
+                                    frame.insert(binding.name.clone(), seq[start..=last].to_vec());
+                                    if let Some(at) = &window.start_at {
+                                        frame.insert(at.clone(), vec![Item::Int(start as i64 + 1)]);
+                                    }
+                                    if let Some(at) = &window.end_at {
+                                        frame.insert(at.clone(), vec![Item::Int(last as i64 + 1)]);
+                                    }
+                                    let mut vars = tuple.vars.clone();
+                                    vars.push(frame);
+                                    next.push(Tuple { vars });
+                                }
+                            }
+                            if binding.window.is_none() {
                             if seq.is_empty() {
                                 if binding.allowing_empty {
                                     let mut frame = HashMap::new();
@@ -919,6 +997,7 @@ impl Runtime {
                                 let mut vars = tuple.vars.clone();
                                 vars.push(frame);
                                 next.push(Tuple { vars });
+                            }
                             }
                         }
                         tuples = next;
@@ -1574,6 +1653,60 @@ pub fn numeric_item(item: &Item) -> Option<(Item, bool)> {
 
 fn is_strict_numeric_item(item: &Item) -> bool {
     matches!(item.untyped(), Item::Int(_) | Item::Float(_))
+}
+
+fn add_date_year_month_duration(date: &Item, duration: &Item) -> Option<String> {
+    if date.annotation() != Some("xs:date")
+        || duration.annotation() != Some("xs:yearMonthDuration")
+    {
+        return None;
+    }
+    use chrono::Datelike;
+    let parsed = chrono::NaiveDate::parse_from_str(date.string_value().trim(), "%Y-%m-%d").ok()?;
+    let mut text = duration.string_value();
+    text = text.trim().to_string();
+    let sign = if let Some(rest) = text.strip_prefix('-') {
+        text = rest.to_string();
+        -1i64
+    } else {
+        if let Some(rest) = text.strip_prefix('+') {
+            text = rest.to_string();
+        }
+        1i64
+    };
+    text = text.strip_prefix('P')?.to_string();
+    let mut months = 0i64;
+    let mut number = String::new();
+    for ch in text.chars() {
+        if ch.is_ascii_digit() {
+            number.push(ch);
+        } else if ch == 'Y' {
+            months += number.parse::<i64>().ok()? * 12;
+            number.clear();
+        } else if ch == 'M' {
+            months += number.parse::<i64>().ok()?;
+            number.clear();
+        } else {
+            return None;
+        }
+    }
+    if !number.is_empty() {
+        return None;
+    }
+    let total = parsed.year() as i64 * 12 + (parsed.month0() as i64) + sign * months;
+    if total < 0 {
+        return None;
+    }
+    let year = (total / 12) as i32;
+    let month = (total % 12 + 1) as u32;
+    let next = if month == 12 {
+        chrono::NaiveDate::from_ymd_opt(year + 1, 1, 1)?
+    } else {
+        chrono::NaiveDate::from_ymd_opt(year, month + 1, 1)?
+    };
+    let last_day = (next - chrono::Days::new(1)).day();
+    let result = chrono::NaiveDate::from_ymd_opt(year, month, parsed.day().min(last_day))?;
+    Some(result.format("%Y-%m-%d").to_string())
 }
 
 fn error_qname(code: &str) -> String {

@@ -423,6 +423,16 @@ pub struct ForBinding {
     pub at: Option<String>,
     pub allowing_empty: bool,
     pub expr: Expr,
+    pub window: Option<WindowSpec>,
+}
+
+#[derive(Clone, Debug)]
+pub struct WindowSpec {
+    pub sliding: bool,
+    pub start_at: Option<String>,
+    pub start_when: Expr,
+    pub end_at: Option<String>,
+    pub end_when: Option<Expr>,
 }
 
 #[derive(Clone, Debug)]

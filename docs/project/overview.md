@@ -62,8 +62,9 @@ extension:
 - The full W3C XQuery 3.1 and XPath 3.1 function library is not implemented;
   see [Function reference](../user/functions.md) and
   [Compatibility](compatibility.md).
-- Some advanced XQuery syntax (full window semantics, complete schema-aware
-  static typing) is absent or approximate; FLWOR `group by`, `typeswitch`,
+- Some advanced XQuery syntax (previous/next window bindings, complete
+  schema-aware static typing) is absent or approximate; FLWOR `group by`,
+  `typeswitch`,
   expression `try`/`catch` and version/extension modes are implemented.
 - `t:switch`, `t:siblings`, `t:meta` policy settings and template namespace
   tuning are not implemented; `t:read`, `t:s`, `t:match-text` and `t:element`
@@ -71,9 +72,9 @@ extension:
 - Multipage templates support pages/JSON, variables, list/condition loops,
   includes, headers, wildcard try/catch, request-object URLs and CLI HTTP-option
   inheritance, but not every deeper action/changelog edge case.
-- Raw/binary POST-file bodies, dynamic download destinations, general
-  inter-request `--wait` delays and output encoding/key-order/color styling are
-  still limited; see the [feature roadmap](roadmap.md).
+- Raw/binary POST-file bodies, dynamic download destinations and output
+  key-order/color styling are still limited; see the
+  [feature roadmap](roadmap.md).
 
 The converted upstream suite executes network cases against a loopback mock and
 file-module cases in a portable temporary workspace. All 534 cases across the

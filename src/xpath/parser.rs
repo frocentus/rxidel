@@ -1214,25 +1214,65 @@ impl<'a> Parser<'a> {
         let mut bindings = Vec::new();
         loop {
             if self.at_name("tumbling")? || self.at_name("sliding")? {
-                self.advance()?;
+                let kind = self.advance()?.kind;
+                let sliding = matches!(kind, Tok::Name(ref s) if s == "sliding");
                 self.expect_name("window")?;
                 self.expect_tok(&Tok::Dollar)?;
                 let name = self.parse_qname()?;
                 self.expect_name("in")?;
                 let expr = self.parse_expr_single()?;
+                let mut start_at = None;
+                let mut start_when = parse_expr_source("true()")?;
+                let mut end_at = None;
+                let mut end_when = None;
                 if self.eat_name("start")? {
+                    if self.eat_tok(&Tok::Dollar)? {
+                        let _ = self.parse_qname()?;
+                    }
+                    if self.eat_name("at")? {
+                        self.expect_tok(&Tok::Dollar)?;
+                        start_at = Some(self.parse_qname()?);
+                    }
+                    // Optional previous/next bindings are parsed but not
+                    // exposed yet.
+                    for _ in 0..2 {
+                        if self.eat_name("previous")? || self.eat_name("next")? {
+                            self.expect_tok(&Tok::Dollar)?;
+                            let _ = self.parse_qname()?;
+                        }
+                    }
                     self.expect_name("when")?;
-                    let _ = self.parse_expr_single()?;
+                    start_when = self.parse_expr_single()?;
                 }
                 if self.eat_name("end")? {
+                    if self.eat_tok(&Tok::Dollar)? {
+                        let _ = self.parse_qname()?;
+                    }
+                    if self.eat_name("at")? {
+                        self.expect_tok(&Tok::Dollar)?;
+                        end_at = Some(self.parse_qname()?);
+                    }
+                    for _ in 0..2 {
+                        if self.eat_name("previous")? || self.eat_name("next")? {
+                            self.expect_tok(&Tok::Dollar)?;
+                            let _ = self.parse_qname()?;
+                        }
+                    }
                     self.expect_name("when")?;
-                    let _ = self.parse_expr_single()?;
+                    end_when = Some(self.parse_expr_single()?);
                 }
                 bindings.push(ForBinding {
                     name,
                     at: None,
                     allowing_empty: false,
                     expr,
+                    window: Some(WindowSpec {
+                        sliding,
+                        start_at,
+                        start_when,
+                        end_at,
+                        end_when,
+                    }),
                 });
                 if self.eat_tok(&Tok::Comma)? {
                     continue;
@@ -1263,6 +1303,7 @@ impl<'a> Parser<'a> {
                 at,
                 allowing_empty,
                 expr,
+                window: None,
             });
             if self.eat_tok(&Tok::Comma)? {
                 continue;
@@ -1323,6 +1364,7 @@ impl<'a> Parser<'a> {
                 at: None,
                 allowing_empty: false,
                 expr,
+                window: None,
             });
             if self.eat_tok(&Tok::Comma)? {
                 continue;

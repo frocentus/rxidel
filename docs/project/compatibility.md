@@ -49,7 +49,7 @@ maintenance workflow.
 | Area | Status | Notes |
 | --- | --- | --- |
 | CLI parsing, grouping, `XIDEL_OPTIONS` | Broad | Common forms, bracket grouping, sibling pipelines, follow ordering and downloads pass the measured local fixtures |
-| XPath/XQuery core, FLWOR, constructors, functions | Broad subset | `group by`, `typeswitch`, expression `try`/`catch`, pattern destructuring and numeric error rules implemented; windows partial; schema/update absent; selected standard functions added |
+| XPath/XQuery core, FLWOR, constructors, functions | Broad subset | `group by`, `typeswitch`, expression `try`/`catch`, pattern destructuring, numeric error rules, tumbling/sliding windows with start/end/at conditions, and `analyze-string`/`normalize-unicode` implemented; schema/update absent |
 | Static context, prologs and version modes | Broad | Namespaces, default element/function namespaces, variables/functions/imports, base URI, context item, boundary-space and option/hint declarations are parsed; extension toggles and strict version modes are enforced |
 | JSON/JSONiq input and access | Broad subset | Modes, null handling, equality, effective-boolean and string-value/join coercion pass the measured mode fixtures |
 | CSS selectors | Broad | Type/class/id/attribute/combinator/structural/functional selectors |
@@ -116,9 +116,8 @@ requests. Remaining approximations:
 
 ### HTTP approximations
 
-- `--compressed` and `--raw-url` are accepted but not effective. `--wait` is
-  used as the delay between retry attempts, but not as a general delay before
-  followed requests.
+- `--compressed` and `--raw-url` are accepted but not effective. `--wait`
+  applies between consecutive HTTP requests and retry attempts.
 - `--follow-exclude`/`--follow-include` filter named variables produced by a
   follow pattern; unnamed pattern values remain follow targets.
 - Cookie load/save uses Netscape HTTP Cookie File format (including
@@ -142,11 +141,12 @@ requests that are intentionally not implemented here.
 
 ### Date/time and type-system approximations
 
-Date/time support is partial and some extraction helpers are approximate.
-`current-dateTime() - file:last-modified()` and `xs:dayTimeDuration` comparison
-are supported for the file-module cases, but broader timezone/duration
-arithmetic, XML Schema validation and full type annotation retention are not
-implemented. The function list in the
+Date/time support covers the tested 0.9.8 subset: date plus year-month
+duration arithmetic, `format-dateTime`/`format-date`/`format-time` numeric
+pictures, `adjust-dateTime-to-timezone`, day-time duration parsing and the
+file-module subtraction case. The full XML Schema date/time/duration type
+model, arbitrary duration arithmetic, every picture token and full type
+annotation retention are not implemented. The function list in the
 [user function reference](../user/functions.md) marks the implemented surface.
 
 ### JSON literal and mode restrictions
@@ -189,9 +189,9 @@ XPath 2.0/XQuery 1.0 conformance is still not claimed.
 
 Routine map, array, sequence and file helpers are present. Among the newer
 standard 3.1 helpers, `map:find()`, `array:for-each-pair()` and
-`unparsed-text-available()` are implemented. `analyze-string`,
-`normalize-unicode`, `json-to-xml`/`xml-to-json`, collection APIs, date/time
-formatting and collation-key APIs remain unavailable (see the function
+`unparsed-text-available()`, `analyze-string` and `normalize-unicode` are
+implemented. `json-to-xml`/`xml-to-json`, collection APIs and collation-key
+APIs remain unavailable (see the function
 reference).
 
 ### `read()` and piped stdin

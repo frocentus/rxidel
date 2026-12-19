@@ -359,12 +359,14 @@ impl CookieStore for SharedCookieStore {
 
 pub struct HttpClient {
     store: Arc<SharedCookieStore>,
+    last_request: Mutex<Option<std::time::Instant>>,
 }
 
 impl Default for HttpClient {
     fn default() -> Self {
         HttpClient {
             store: Arc::new(SharedCookieStore::default()),
+            last_request: Mutex::new(None),
         }
     }
 }
@@ -557,6 +559,18 @@ impl HttpClient {
     }
 
     pub fn fetch(&self, url: &str, opts: &RequestOptions) -> Result<HttpResponse, String> {
+        if let Some(wait) = opts.wait_seconds {
+            if wait > 0.0 && wait.is_finite() {
+                let previous = *self.last_request.lock().unwrap();
+                if let Some(previous) = previous {
+                    let interval = Duration::from_secs_f64(wait);
+                    if let Some(remaining) = interval.checked_sub(previous.elapsed()) {
+                        std::thread::sleep(remaining);
+                    }
+                }
+            }
+        }
+        *self.last_request.lock().unwrap() = Some(std::time::Instant::now());
         let client = self.build_client(opts)?;
         let method_str = opts
             .method
