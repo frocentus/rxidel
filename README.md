@@ -197,15 +197,23 @@ complete:
 * Some DTD, processing-instruction and HTML serialization edge cases.
 * Grouping/follow ordering combinations not covered by the converted
   fixtures.
-* Remaining advanced pattern commands (`t:switch`, `t:siblings`, `t:meta`
-  policies and template namespace tuning) and some multipage edge cases.
+* Some deeper multipage action/request-object edge cases.
 * JSON-mode approximations beyond the measured fixtures and date/time
   operations.
 * Full XPath 2.0/XQuery 1.0 semantics behind the version modes, and newer
   standard functions such as `analyze-string`, `normalize-unicode`,
   `json-to-xml`/`xml-to-json` and collection APIs.
 * Raw/binary POST-file bodies, dynamic `--download` destinations, general
-  inter-request `--wait` delays, and output encoding/key-order/color styling.
+  inter-request `--wait` delays, and output key-order/color styling.
+
+A direct differential run against Xidel 0.9.8 closed the previously documented
+gaps around pattern controls (`t:switch`, `t:else`, `t:siblings`, `t:meta`,
+template namespaces), named variables in follow patterns, multipage literal
+values, multipart `form()` requests, `x:clear-log()`, UTF-16 I/O, piped
+`read()`, compact JSON, `--print-variables final`, `--strict-type-checking`,
+`--no-extended-json` and `--xmlns`. The remaining confirmed 0.9.8 differences
+are the language/Unicode/date-time/window features listed below and the
+general `--wait` delay.
 
 
 Unknown options fail explicitly. Options listed as compatibility-only in the

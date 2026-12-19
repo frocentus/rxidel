@@ -107,8 +107,9 @@ markers keep their variable names.
 ```
 
 `name` is required. With a `value` attribute, the variable is set to that
-string value; otherwise the element's text is evaluated as an XPath/XQuery
-expression with the current page as context and assigned to a global variable.
+literal string value (for example `value="hello world"`); otherwise the
+element's text is evaluated as an XPath/XQuery expression with the current
+page as context and assigned to a global variable.
 A `test` attribute can guard the assignment.
 
 Variables assigned by a template are not automatically printed. Read them with

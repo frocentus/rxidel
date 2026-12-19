@@ -40,7 +40,7 @@ Other environment and argument conventions:
 | positional `INPUT` | URL, file, `-`, inline data, or `.xq`/`.xquery` query file |
 | `--input DATA`, `--data DATA` | Add an input explicitly |
 | `--input-format FMT` | `auto`, `html`, `xml`, `xml-strict`, `json`, `json-strict`, `text` |
-| `--stdin-encoding ENC` | Accepted for compatibility; currently has no effect |
+| `--stdin-encoding ENC` | Decode piped stdin using ENC (for example `utf-16le` or `latin1`) before it is used as input, expression or request data |
 | `--xml` | Set input format to XML and output format to XML |
 | `--html` | Set input format to HTML and output format to HTML |
 | `--ignore-namespaces` | Ignore namespace URIs when parsing/matching XML names |
@@ -95,8 +95,8 @@ declaration, HTML meta charset, UTF-8 and a Windows-1252 fallback.
 | `--template-action NAME[,NAME...]` | Select multipage action(s); append `?` for optional actions |
 | `--extract-exclude NAMES` | Exclude assignment names from output (comma-separated; default `_follow`) |
 | `--extract-include NAMES` | Include only these assignment names in output |
-| `--follow-exclude NAMES` | Accepted for compatibility; currently not used for general follow filtering |
-| `--follow-include NAMES` | Accepted for compatibility; currently not used for general follow filtering |
+| `--follow-exclude NAMES` | Exclude named pattern variables from follow targets |
+| `--follow-include NAMES` | Follow only named pattern variables (when the list is non-empty) |
 | `--follow-level N` | Maximum follow depth (default effectively unlimited; `0` disables following) |
 | `--allow-repetitions` | Do not deduplicate previously visited pages |
 | `--download DEST` | Download the current/preceding followed page(s) to DEST |
@@ -175,7 +175,7 @@ See [Following, grouping and HTTP](following.md#http-request-options).
 | `--output-node-format FMT` | `text`, `xml`, `html` (alias `--printed-node-format`) |
 | `--output-node-indent[=N]` | Pretty-print XML/HTML node output; optional numeric width in the `=` form (default 2 spaces) |
 | `--in-place` | Replace local input files with the rendered output; URL inputs are rejected and records without a file source go to stdout |
-| `--printed-json-format FMT` | Accepted (`compact`/`pretty`), but currently no effect on the fixed adhoc JSON style |
+| `--printed-json-format FMT` | `compact` or `pretty` layout for JSON objects/arrays in adhoc output |
 | `--output-separator TEXT` | Separator between output items (default newline) |
 | `--output-header TEXT` | Raw XML/HTML outer header (replaces default wrapper) |
 | `--output-footer TEXT` | Raw XML/HTML outer footer |
@@ -183,7 +183,8 @@ See [Following, grouping and HTTP](following.md#http-request-options).
 | `--print-type-annotations` | Show explicit constructor type annotations; broader type metadata is partial |
 | `--hide-variable-names` | Omit `name := ` prefixes |
 | `--default-variable-name NAME` | Unnamed result label (default `result`) |
-| `--output-encoding ENC` | Accepted for compatibility; currently no effect |
+| `--print-variables VALUE` | `condensed-log` (default), `log`, or `final` (keep only each variable's last assignment per record) |
+| `--output-encoding ENC` | Encode output as `utf-8`, `latin1`, `utf-16le`, `utf-16be`, or `windows-1252`/`oem`; the XML declaration follows the encoding |
 | `--output-key-order MODE` | Accepted for compatibility; currently no effect |
 | `--color MODE` | Accepted for compatibility; currently no effect |
 | `-s`, `--silent`, `-q`, `--quiet` | Suppress diagnostics/warnings |
@@ -200,16 +201,18 @@ and node formatting are described in [Output and variables](output.md).
 | `--module [PREFIX=]FILE` | Load an XQuery module before running |
 | `--module-path DIR` | Add a module search path |
 | `--ignore-namespaces` | Ignore XML namespaces when matching names |
+| `--xmlns PREFIX=URI[,PREFIX=URI...]` | Seed namespace bindings for expressions and constructors |
 | `--json-mode MODE` | `standard`, `jsoniq`, `unified` (default), `deprecated` |
 | `--no-json-literals` | Disable bare `true`/`false`/`null` literals |
 | `--no-json-literals=false` | Explicitly re-enable bare JSON literals |
-| `--strict-type-checking` | Accepted for compatibility; currently no effect |
+| `--strict-type-checking` | Reject implicit string/boolean/node-to-number conversions in arithmetic (`"1" + 2` raises XPTY0004) |
 | `--no-json` | Disables JSON object literals, `[...]` array literals and bare JSON literals in expressions |
 | `--dot-notation VALUE` | `on`, `off` or `unambiguous`: enable/disable Xidel `object.property` access |
 | `--no-dot-notation` | Disable Xidel dot-notation access |
 | `--no-extended-strings` | Disable `x"..."` extended string literals |
+| `--no-extended-json` | Disable slash property access on JSON object/array literals such as `{"a":1}/a` |
 | `--disable-no-extended-json` | Accepted for compatibility; no effect |
-| `--only-json-objects`, `--no-extended-json`, `--strict-namespaces`, `--no-optimizations`, `--deprecated-string-options`, `--deprecated-trim-nodes` | Accepted compatibility flags; currently no effect |
+| `--only-json-objects`, `--strict-namespaces`, `--no-optimizations`, `--deprecated-string-options`, `--deprecated-trim-nodes` | Accepted compatibility flags; currently no effect |
 | `--debug-arguments`, `--trace`, `--trace-stack`, `--trace-context` | Accepted compatibility/debug flags; currently no effect |
 
 ### JSON modes
@@ -234,17 +237,9 @@ but they are not currently implemented or have no observable effect:
 
 - `--compressed`
 - `--raw-url`
-- `--stdin-encoding ENC`
-- `--output-encoding ENC`
-- `--printed-json-format MODE` / `--output-json-indent MODE`
 - `--output-key-order MODE`
 - `--color MODE`
-- `--strict-type-checking`
-- `--print-variables VALUE`
-- `--xmlns VALUE`
-- `--follow-exclude NAMES`, `--follow-include NAMES` (only the default
-  `_follow` exclusion has an effect)
-- `--disable-no-extended-json`, `--only-json-objects`, `--no-extended-json`,
+- `--disable-no-extended-json`, `--only-json-objects`,
   `--strict-namespaces`, `--no-optimizations`, `--deprecated-string-options`,
   `--deprecated-trim-nodes`, `--debug-arguments`, `--trace`,
   `--trace-stack`, `--trace-context`

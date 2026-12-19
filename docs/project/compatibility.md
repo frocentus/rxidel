@@ -53,7 +53,7 @@ maintenance workflow.
 | Static context, prologs and version modes | Broad | Namespaces, default element/function namespaces, variables/functions/imports, base URI, context item, boundary-space and option/hint declarations are parsed; extension toggles and strict version modes are enforced |
 | JSON/JSONiq input and access | Broad subset | Modes, null handling, equality, effective-boolean and string-value/join coercion pass the measured mode fixtures |
 | CSS selectors | Broad | Type/class/id/attribute/combinator/structural/functional selectors |
-| Pattern templates | Broad subset | Markers/loops/quantifiers/core controls, class-token matching, attribute-value marker context, `t:s`, `t:match-text`, `t:element` and mismatch errors; `t:switch`, `t:siblings`, `t:meta` policy tuning remain |
+| Pattern templates | Broad | Markers/loops/quantifiers, class-token matching, attribute marker context, `t:s`/`t:match-text`/`t:element`, `t:if`/`t:else`/`t:switch`/`t:switch-prioritized`, `t:siblings-header`/`t:siblings`, `t:meta` text policies and custom template namespaces |
 | Multipage templates | Broad subset | Actions, pages/JSON, patterns, variables (`value` and text), list/condition loops, include, headers, conditionals, statements, wildcard try/catch, calls and request-object URLs |
 | Follow, forms, `_follow`, downloads, crawl | Broad | Local follow/grouping/download fixtures pass; some HTTP edge cases are tracked separately |
 | HTTP, cookies, TLS, proxies | Implemented for the measured suite | Uses `reqwest`/native-tls; all 37 upstream network cases pass against a loopback mock. Loopback HTTP tests cover timeout, retry rules, CA trust and empty/stdin POST/method; converted fixtures cover request identity, bracketed option scopes, extended POST strings and multipart formatting |
@@ -93,12 +93,11 @@ A top-level pattern extraction that does not match now raises a
 uses inside multipage templates keep their non-fatal behavior for optional
 matches.
 
-`t:s` (short read/assignment), `t:match-text` (`starts-with`, `ends-with`,
-`contains`, `eq`, `matches`/`regex`, `list-contains`, `condition` and
-`case-sensitive`) and `t:element` are implemented. `t:switch` (both value and
-alternative matching forms), `t:siblings`, `t:meta` policy settings such as
-`attribute-matching`/`default-text-matching` and template namespace tuning are
-not implemented yet.
+`t:s`, `t:match-text`, `t:element`, `t:if`/`t:else`, both `t:switch` forms
+(including conditional children), `t:siblings-header`/`t:siblings`, `t:meta`
+text matching/case policies and custom template namespace URIs are implemented.
+Attribute-specific `t:meta` policies and the complete upstream backtracking
+behaviour for every malformed or ambiguous template remain approximations.
 
 ### Multipage template details
 
@@ -117,11 +116,11 @@ requests. Remaining approximations:
 
 ### HTTP approximations
 
-- `--compressed`, `--raw-url` and `--stdin-encoding` are accepted but not
-  effective. `--wait` is used as the delay between retry attempts, but not as a
-  general delay before followed requests.
-- `--follow-exclude`/`--follow-include` are accepted but not generally applied;
-  the default `_follow` exclusion is the meaningful case.
+- `--compressed` and `--raw-url` are accepted but not effective. `--wait` is
+  used as the delay between retry attempts, but not as a general delay before
+  followed requests.
+- `--follow-exclude`/`--follow-include` filter named variables produced by a
+  follow pattern; unnamed pattern values remain follow targets.
 - Cookie load/save uses Netscape HTTP Cookie File format (including
   `#HttpOnly_` lines), but exporting cookies directly to stdout is not
   implemented (upstream issue #118).
@@ -197,21 +196,21 @@ reference).
 
 ### `read()` and piped stdin
 
-The CLI consumes non-interactive stdin eagerly as input/template data. As a
-result, `read()` inside an expression is useful only with an interactive
-terminal; it does not stream lines from a pipe in this build.
+When piped stdin is not being used as the query or request data, it is buffered
+and `read()` consumes it line by line. This matches the verified Xidel 0.9.8
+behaviour without changing stdin ownership for `-e -`, `--post -` or implicit
+input pages.
 
 ## Accepted but currently inert options
 
 The complete list is in the
 [CLI reference](../user/reference.md#compatibility-only-options). The main
-groups are HTTP/debug flags (`--compressed`, `--raw-url`,
-`--stdin-encoding`), output flags (`--output-encoding`, `--output-key-order`,
-`--color`, `--printed-json-format`'s styling effect), type/parser flags
-(`--strict-type-checking`, `--no-extended-json`, `--strict-namespaces`),
-legacy debug/JSON flags, and the follow include/exclude filters. Accepting them
-lets Xidel-style command lines run without a parse failure, but they do not
-silently promise the upstream behavior.
+remaining groups are `--compressed`/`--raw-url`, output key-order/color
+styling, `--strict-namespaces`, and legacy debug/JSON flags. A direct
+differential run against Xidel 0.9.8 closed the previous gaps for output and
+stdin encodings, compact JSON, `--print-variables final`,
+`--strict-type-checking` arithmetic, `--no-extended-json`, `--xmlns`, follow
+filters and piped `read()`.
 
 ## How to improve compatibility
 

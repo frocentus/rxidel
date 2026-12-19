@@ -264,14 +264,16 @@ x:call-action("details")
 ### Notes and caveats
 
 - `form()` accepts a form node (or a document containing a form) and returns a
-  request object with `url`, `method` and `post`. The override argument can be
-  an object, array of objects or URL-encoded string.
+  request object with `url`, `method` and `post`. Multipart enctypes are sent
+  as `multipart/form-data`; the override argument can be an object, array of
+  objects or URL-encoded string.
 - `x:request()` returns an object containing URL, headers, raw body and, when
   applicable, parsed `json`/`doc`, content `type` and HTTP `status`.
-- `x:get-log()` returns assignment records; `x:clear-log()` clears recorded log
-  entries, not the current values of global variables.
-- `read()` only works when the process stdin is interactive. The CLI consumes
-  non-interactive stdin eagerly as input or expression data.
+- `x:get-log()` returns assignment records; `x:clear-log()` removes both the
+  recorded entries and the current variable values, like Xidel 0.9.8.
+- `read()` consumes buffered piped stdin line by line; with an interactive
+  terminal it reads the next line from the terminal. Stdin used to supply the
+  query or a request option is not also exposed to `read()`.
 - `system()` runs through `cmd /C` on Windows and `sh -c` elsewhere. Never pass
   untrusted strings to it.
 - `transform()` handles element/document trees recursively; its callback
