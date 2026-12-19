@@ -134,3 +134,24 @@ fn additional_ietf_date_and_inner_text_helpers() {
         "hello world\n",
     );
 }
+
+#[test]
+fn json_xml_roundtrip_and_xidel_node_helpers() {
+    assert_xquery(
+        r#"xml-to-json(json-to-xml('{"x":1,"y":[true,null,"a"]}'))"#,
+        "{\"x\":1,\"y\":[true,null,\"a\"]}\n",
+    );
+    assert_xquery(
+        r#"local-name((json-to-xml('{"x":1}'))/*), namespace-uri((json-to-xml('{"x":1}'))/*)"#,
+        "map\nhttp://www.w3.org/2005/xpath-functions\n",
+    );
+    assert_xquery(r#"collation-key("abc")"#, "YWJj\n");
+    assert_xquery(
+        r#"serialize(x:replace-nodes(parse-xml("<root><a>1</a><a>2</a></root>")/root/a[1], <b>3</b>), map{"method":"xml"})"#,
+        "<root><b>3</b><a>2</a></root>\n",
+    );
+    assert_xquery(
+        r#"let $u := x:request-decode("https://user:pw@example.org:8443/a/b?x=1&y=hello%20world") return string-join(($u?host, $u?port, $u?path, $u?params?2?name, $u?params?2?value), "|")"#,
+        "example.org|8443|/a/b|y|hello world\n",
+    );
+}

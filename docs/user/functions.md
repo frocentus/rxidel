@@ -191,6 +191,12 @@ and `object()`/`array()` are also available. `jn:keys` on an array returns
 1-based integer positions; on an object it returns property names.
 `jn:members` / `jn:values` flatten object property values or array members.
 
+`json-to-xml()` and `xml-to-json()` implement the standard XML representation
+of JSON in the `http://www.w3.org/2005/xpath-functions` namespace for maps,
+arrays, strings, numbers, booleans and null. `collation-key()` returns a
+base64 binary key for the UTF-8 code units; collation-specific key semantics
+and locale collations are not yet available.
+
 ### Map functions
 
 `map:get()`, `map:contains()`, `map:keys()`, `map:size()`, `map:put()`,
@@ -288,19 +294,19 @@ x:call-action("details")
   query or a request option is not also exposed to `read()`.
 - `system()` runs through `cmd /C` on Windows and `sh -c` elsewhere. Never pass
   untrusted strings to it.
-- `transform()` handles element/document trees recursively; its callback
-  semantics are simpler than the full upstream `x:transform`/`x:replace-nodes`
-  API, and `x:replace-nodes`/`x:transform-nodes` are not implemented.
+- `transform()`/`x:transform()` handle element and document trees recursively;
+  the `always-recurse` option of the upstream API is not yet complete.
+  `x:replace-nodes()` replaces selected nodes, including inside document
+  nodes; replacing attributes or namespace nodes is not specially handled.
 - `transform` in `rxidel` is the Xidel extension function; the W3C
   `fn:transform` stylesheet function is not implemented as a separate API.
 
 ## Functions intentionally not provided
 
 The following categories exist in the upstream function list but are not
-complete here: full XML Schema/type functions and validation,
-collation-key APIs, collections, random-number-generator,
-`json-to-xml`/`xml-to-json`, `load-xquery-module`, full duration/timezone
-arithmetic, and the `x:replace-nodes`/`x:transform-nodes` family. See the
+complete here: full XML Schema/type functions and validation, collection
+APIs, random-number-generator, `load-xquery-module`, full duration/timezone
+arithmetic, and locale/collation-specific sorting. See the
 [compatibility guide](../project/compatibility.md) for what this means for
 upstream test coverage.
 

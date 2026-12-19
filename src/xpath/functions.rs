@@ -13,7 +13,7 @@ use crate::dom::{escape_text, InputFormat, NodeKindTag, NodeRef};
 use crate::http::{decode_body, RequestOptions};
 use crate::runtime::{percent_decode, Page, Runtime};
 use crate::value::*;
-use crate::xpath::ast::FunctionValue;
+use crate::xpath::ast::{BinaryOp, Expr, FunctionKind, FunctionValue, Param};
 use crate::xpath::eval::{compare_items_pub, normalize_function_name, numeric_item, EvalCtx, XError};
 
 type XResult<T> = Result<T, XError>;
@@ -560,20 +560,30 @@ pub fn call_builtin(runtime: &mut Runtime, name: &str, args: Vec<Sequence>, ctx:
             }
         }
         "abs" => {
+            if args.len() != 1 {
+                return Err(err("XPST0017", "abs expects exactly one argument"));
+            }
             let v = first(&args, 0).cloned().or_else(|| ctx.context_item().cloned());
             match v {
                 Some(Item::Int(i)) => Ok(vec![Item::Int(i.abs())]),
                 Some(Item::Float(f)) => Ok(vec![Item::Float(f.abs())]),
+                Some(it) if matches!(it.annotation(), Some("xs:float" | "xs:double")) => {
+                    let value = it
+                        .to_number()
+                        .ok_or_else(|| err("XPTY0004", "abs expects a number"))?
+                        .abs();
+                    Ok(vec![Item::Typed(
+                        Box::new(Item::Float(value)),
+                        it.annotation().unwrap_or("xs:double").to_string(),
+                    )])
+                }
                 Some(it) if is_decimal(&it) => {
                     let decimal = decimal_from_item(&it)
                         .ok_or_else(|| err("XPTY0004", "abs expects a number"))?;
                     let magnitude = if decimal < 0 { -decimal } else { decimal };
                     Ok(vec![decimal_item(magnitude)])
                 }
-                Some(it) => it
-                    .to_number()
-                    .map(|f| vec![Item::Float(f.abs())])
-                    .ok_or_else(|| err("XPTY0004", "abs expects a number")),
+                Some(_) => Err(err("XPTY0004", "abs expects a number")),
                 None => Ok(Vec::new()),
             }
         }
@@ -1006,6 +1016,8 @@ pub fn call_builtin(runtime: &mut Runtime, name: &str, args: Vec<Sequence>, ctx:
                 Ok(json_to_sequence(&v))
             }
         }
+        "json-to-xml" => json_to_xml_builtin(&args),
+        "xml-to-json" => xml_to_json_builtin(&args),
         "parse-xml" | "parse-xml-fragment" => {
             let text = s_arg(&args, 0);
             let doc = crate::dom::parse_xml_document(&text, None, InputFormat::Xml)
@@ -1200,6 +1212,14 @@ pub fn call_builtin(runtime: &mut Runtime, name: &str, args: Vec<Sequence>, ctx:
                 parsed.to_rfc3339_opts(chrono::SecondsFormat::AutoSi, true),
             )])
         }
+        "collation-key" => {
+            let input = s_arg(&args, 0);
+            let key = base64_encode(input.as_bytes());
+            Ok(vec![Item::Typed(
+                Box::new(Item::String(key)),
+                "xs:base64Binary".to_string(),
+            )])
+        }
         "current-date" => Ok(vec![Item::String(Local::now().format("%Y-%m-%d%:z").to_string())]),
         "current-time" => Ok(vec![Item::String(Local::now().format("%H:%M:%S%.3f%:z").to_string())]),
         "implicit-timezone" => Ok(vec![Item::String("PT0S".into())]),
@@ -1295,6 +1315,8 @@ pub fn call_builtin(runtime: &mut Runtime, name: &str, args: Vec<Sequence>, ctx:
         }
         "match" => crate::pattern::match_builtin(runtime, &args, ctx),
         "transform" => transform_builtin(runtime, &args, ctx),
+        "replace-nodes" => replace_nodes_builtin(runtime, &args, ctx),
+        "request-decode" => request_decode_builtin(&args),
         "garbage-collect" => Ok(Vec::new()),
         "request" => x_request(runtime, &args, ctx),
         "argc" => Ok(vec![Item::Int(runtime.config.raw_args.len() as i64)]),
@@ -1948,14 +1970,14 @@ fn xs_constructor(local: &str, args: &[Sequence], annotate: bool) -> XResult<Seq
         }
         "integer" | "int" | "long" | "short" | "byte" | "nonNegativeInteger"
         | "positiveInteger" | "negativeInteger" | "nonPositiveInteger"
-        | "unsignedInt" | "unsignedShort" | "unsignedByte" => {
+        | "unsignedLong" | "unsignedInt" | "unsignedShort" | "unsignedByte" => {
             let value = item.to_i64().ok_or_else(|| {
                 err("FORG0001", format!("cannot cast `{}` to xs:{}", item.string_value(), local))
             })?;
             let in_range = match local {
                 "short" => (-32_768..=32_767).contains(&value),
                 "byte" => (-128..=127).contains(&value),
-                "nonNegativeInteger" | "unsignedInt" | "unsignedShort" | "unsignedByte" => value >= 0,
+                "nonNegativeInteger" | "unsignedLong" | "unsignedInt" | "unsignedShort" | "unsignedByte" => value >= 0,
                 "positiveInteger" => value > 0,
                 "negativeInteger" => value < 0,
                 "nonPositiveInteger" => value <= 0,
@@ -2004,7 +2026,7 @@ fn xs_constructor(local: &str, args: &[Sequence], annotate: bool) -> XResult<Seq
     };
     let typed_for_arithmetic = matches!(
         local,
-        "decimal" | "date" | "dateTime" | "time" | "yearMonthDuration" | "dayTimeDuration" | "duration"
+        "decimal" | "double" | "float" | "date" | "dateTime" | "time" | "yearMonthDuration" | "dayTimeDuration" | "duration"
     );
     if annotate || typed_for_arithmetic {
         Ok(vec![Item::Typed(Box::new(result), format!("xs:{}", local))])
@@ -3486,6 +3508,188 @@ fn base64_decode(s: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 
+fn xml_json_text(value: &serde_json::Value) -> String {
+    const FN_NS: &str = "http://www.w3.org/2005/xpath-functions";
+    fn render(value: &serde_json::Value, key: Option<&str>) -> String {
+        let (name, text) = match value {
+            serde_json::Value::Null => ("null", None),
+            serde_json::Value::Bool(flag) => ("boolean", Some(if *flag { "true" } else { "false" }.to_string())),
+            serde_json::Value::Number(number) => ("number", Some(number.to_string())),
+            serde_json::Value::String(text) => ("string", Some(text.clone())),
+            serde_json::Value::Array(_) => ("array", None),
+            serde_json::Value::Object(_) => ("map", None),
+        };
+        let key_attr = key
+            .map(|key| {
+                let escaped = key
+                    .replace('&', "&amp;")
+                    .replace('<', "&lt;")
+                    .replace('"', "&quot;");
+                format!(" key=\"{}\"", escaped)
+            })
+            .unwrap_or_default();
+        let content = if let Some(text) = text {
+            escape_text(&text).to_string()
+        } else if let serde_json::Value::Array(items) = value {
+            items.iter().map(|item| render(item, None)).collect::<String>()
+        } else if let serde_json::Value::Object(entries) = value {
+            entries.iter().map(|(key, item)| render(item, Some(key))).collect::<String>()
+        } else {
+            String::new()
+        };
+        format!("<{}{}>{}</{}>", name, key_attr, content, name)
+    }
+    let root = render(value, None);
+    let mut with_namespace = String::with_capacity(root.len() + 50);
+    if let Some(end) = root.find('>') {
+        with_namespace.push_str(&root[..end]);
+        with_namespace.push_str(" xmlns=\"");
+        with_namespace.push_str(FN_NS);
+        with_namespace.push('"');
+        with_namespace.push_str(&root[end..]);
+    } else {
+        with_namespace.push_str(&root);
+    }
+    with_namespace
+}
+
+fn json_to_xml_builtin(args: &[Sequence]) -> XResult<Sequence> {
+    let text = s_arg(args, 0);
+    let value: serde_json::Value = serde_json::from_str(text.trim())
+        .map_err(|error| err("FOJS0001", format!("invalid JSON: {}", error)))?;
+    let document = crate::dom::parse_xml_document(&xml_json_text(&value), None, InputFormat::Xml)
+        .map_err(|error| err("FOJS0001", format!("cannot construct JSON XML: {}", error)))?;
+    Ok(vec![Item::Node(NodeRef::document(document))])
+}
+
+fn xml_json_value(node: &NodeRef) -> Result<serde_json::Value, String> {
+    let name = node.local_name();
+    match name.as_str() {
+        "map" => {
+            let mut map = serde_json::Map::new();
+            for child in node.children().into_iter().filter(|child| child.is_element()) {
+                let key = child.attr("key").ok_or_else(|| "JSON map entry lacks key attribute".to_string())?;
+                map.insert(key.to_string(), xml_json_value(&child)?);
+            }
+            Ok(serde_json::Value::Object(map))
+        }
+        "array" => {
+            let mut items = Vec::new();
+            for child in node.children().into_iter().filter(|child| child.is_element()) {
+                items.push(xml_json_value(&child)?);
+            }
+            Ok(serde_json::Value::Array(items))
+        }
+        "string" => Ok(serde_json::Value::String(node.string_value())),
+        "number" => serde_json::from_str(node.string_value().trim())
+            .map_err(|_| "invalid number in JSON XML".to_string()),
+        "boolean" => match node.string_value().trim() {
+            "true" | "1" => Ok(serde_json::Value::Bool(true)),
+            "false" | "0" => Ok(serde_json::Value::Bool(false)),
+            _ => Err("invalid boolean in JSON XML".to_string()),
+        },
+        "null" => Ok(serde_json::Value::Null),
+        _ => Err(format!("unexpected element {} in JSON XML", name)),
+    }
+}
+
+fn xml_to_json_builtin(args: &[Sequence]) -> XResult<Sequence> {
+    let node = first(args, 0)
+        .and_then(|item| item.as_node())
+        .cloned()
+        .ok_or_else(|| err("FOJS0001", "xml-to-json expects a node"))?;
+    let root = if node.is_document() {
+        node.children()
+            .into_iter()
+            .find(|child| child.is_element())
+            .ok_or_else(|| err("FOJS0001", "document has no JSON XML element"))?
+    } else {
+        node
+    };
+    let value = xml_json_value(&root).map_err(|message| err("FOJS0001", message))?;
+    serde_json::to_string(&value)
+        .map(|text| vec![Item::String(text)])
+        .map_err(|error| err("FOJS0001", error.to_string()))
+}
+
+fn request_decode_builtin(args: &[Sequence]) -> XResult<Sequence> {
+    let text = s_arg(args, 0);
+    let url = url::Url::parse(text.trim())
+        .map_err(|error| err("FORG0001", format!("invalid URL: {}", error)))?;
+    let mut properties: Vec<(String, Sequence)> = Vec::new();
+    macro_rules! text_property {
+        ($name:expr, $value:expr) => {
+            properties.push(($name.to_string(), vec![Item::String($value.to_string())]));
+        };
+    }
+    text_property!("protocol", url.scheme());
+    text_property!("username", url.username());
+    text_property!("password", url.password().unwrap_or(""));
+    text_property!("host", url.host_str().unwrap_or(""));
+    properties.push((
+        "port".to_string(),
+        url.port().map(|port| vec![Item::Int(port as i64)]).unwrap_or_default(),
+    ));
+    text_property!("path", url.path());
+    text_property!("query", url.query().unwrap_or(""));
+    text_property!("target", url.path());
+    let params: Vec<Sequence> = url::form_urlencoded::parse(url.query().unwrap_or("").as_bytes())
+        .map(|(name, value)| {
+            vec![Item::Object(vec![
+                ("name".to_string(), vec![Item::String(name.into_owned())]),
+                ("value".to_string(), vec![Item::String(value.into_owned())]),
+            ])]
+        })
+        .collect();
+    properties.push(("params".to_string(), vec![Item::Array(params)]));
+    Ok(vec![Item::Object(properties)])
+}
+
+fn replace_nodes_builtin(runtime: &mut Runtime, args: &[Sequence], ctx: &EvalCtx) -> XResult<Sequence> {
+    let targets = args.first().cloned().unwrap_or_default();
+    let replacement = args.get(1).cloned().unwrap_or_default();
+    if targets.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut captured = std::collections::HashMap::new();
+    captured.insert("__rx_target".to_string(), targets.clone());
+    captured.insert("__rx_replacement".to_string(), replacement);
+    let condition = Expr::Binary {
+        op: BinaryOp::Is,
+        lhs: Box::new(Expr::Var("__rx_node".to_string())),
+        rhs: Box::new(Expr::Var("__rx_target".to_string())),
+    };
+    let body = Expr::If {
+        cond: Box::new(condition),
+        then_expr: Box::new(Expr::Var("__rx_replacement".to_string())),
+        else_expr: Box::new(Expr::Var("__rx_node".to_string())),
+    };
+    let function = Item::Function(std::rc::Rc::new(FunctionValue {
+        name: None,
+        kind: FunctionKind::Closure {
+            params: vec![Param { name: "__rx_node".to_string(), type_name: None, default: None }],
+            body,
+            captured: vec![captured],
+        },
+        arity: Some(1),
+    }));
+    let mut roots: Vec<NodeRef> = Vec::new();
+    for item in &targets {
+        if let Some(node) = item.as_node() {
+            let root = node.root();
+            if !roots.contains(&root) {
+                roots.push(root);
+            }
+        }
+    }
+    let functions = vec![function];
+    let mut out = Vec::new();
+    for root in roots {
+        out.extend(transform_item(runtime, &Item::Node(root), &functions, ctx, 0)?);
+    }
+    Ok(out)
+}
+
 // ---------------------------------------------------------------------------
 // match()/transform()
 // ---------------------------------------------------------------------------
@@ -3564,7 +3768,38 @@ fn transform_item(
                         return Ok(vec![Item::Node(NodeRef { doc: frozen, id: elem, attr: None })]);
                     }
                     if rn == n && n.is_document() {
-                        return Ok(result);
+                        let mut new_content: Sequence = Vec::new();
+                        for child in n.children() {
+                            new_content.extend(transform_item(
+                                runtime,
+                                &Item::Node(child),
+                                func,
+                                ctx,
+                                depth + 1,
+                            )?);
+                        }
+                        if new_content.len() == n.children().len()
+                            && new_content
+                                .iter()
+                                .zip(n.children().iter())
+                                .all(|(a, b)| matches!(a, Item::Node(an) if an == b))
+                        {
+                            return Ok(result);
+                        }
+                        let mut doc = crate::dom::Document::new(InputFormat::Xml, "", None);
+                        let root_id = doc.root;
+                        for item in &new_content {
+                            match item {
+                                Item::Node(child) => {
+                                    crate::dom::clone_node_into(child, &mut doc, root_id);
+                                }
+                                other => {
+                                    doc.append_text(root_id, &other.string_value());
+                                }
+                            }
+                        }
+                        doc.finalize_order();
+                        return Ok(vec![Item::Node(NodeRef::document(doc.freeze()))]);
                     }
                 }
             }

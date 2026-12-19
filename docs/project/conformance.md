@@ -46,14 +46,16 @@ Measured on 2026-12-19 against the GNU debug build with the two sets above:
 
 | Test set | Passed | Failed | Skipped |
 | --- | ---: | ---: | ---: |
-| `fn-abs` | 91 | 16 | 81 |
+| `fn-abs` | 107 | 0 | 81 |
 | `fn-string-length` | 30 | 0 | 6 |
-| **Executed subset** | **121** | **16** | **87** |
+| **Executed subset** | **137** | **0** | **87** |
 
-The 224 catalogued cases include 87 skipped cases. The 16 failures are real
-candidate gaps in numeric edge cases. They are useful next targets; this small subset is not
-representative of the whole QT3 suite and must not be quoted as a global score.
-The generated Markdown and JSON reports contain every failure query and output.
+The 224 catalogued cases include 87 skipped cases. All 137 executable cases
+currently pass; 42 of the 87 skips are `assert-type` checks that the harness
+does not yet evaluate, so the skipped cases remain a substantive gap. This
+small subset is not representative of the whole QT3 suite and must not be
+quoted as a global score. The generated Markdown and JSON reports contain every
+skip reason and failure query/output.
 
 ## Current implementation status
 

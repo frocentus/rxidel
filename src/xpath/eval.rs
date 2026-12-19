@@ -2707,6 +2707,7 @@ fn instance_of(seq: &Sequence, type_spec: &str) -> bool {
         return true;
     }
     seq.iter().all(|it| {
+        let annotation = it.annotation().map(str::to_string);
         let it = it.untyped();
         if let Some(open) = base.find('(') {
             let kind = base[..open].trim();
@@ -2761,9 +2762,16 @@ fn instance_of(seq: &Sequence, type_spec: &str) -> bool {
                 matches!(it, Item::String(_))
             }
             "integer" | "int" | "long" | "short" | "byte" | "unsignedInt"
-            | "nonNegativeInteger" | "positiveInteger" => matches!(it, Item::Int(_)),
-            "double" | "decimal" | "float" => matches!(it, Item::Float(_) | Item::Int(_)),
-            "numeric" => matches!(it, Item::Float(_) | Item::Int(_)),
+            | "unsignedLong" | "unsignedShort" | "unsignedByte"
+            | "nonNegativeInteger" | "positiveInteger" | "negativeInteger"
+            | "nonPositiveInteger" => matches!(it, Item::Int(_)),
+            "double" => matches!(it, Item::Float(_) | Item::Int(_))
+                && annotation.as_deref() != Some("xs:float"),
+            "float" => annotation.as_deref() == Some("xs:float") && matches!(it, Item::Float(_)),
+            "decimal" => matches!(it, Item::Int(_))
+                || matches!(annotation.as_deref(), Some("xs:decimal" | "xs:decimal-literal")),
+            "numeric" => matches!(it, Item::Float(_) | Item::Int(_))
+                || matches!(annotation.as_deref(), Some("xs:decimal" | "xs:decimal-literal")),
             "boolean" => matches!(it, Item::Bool(_)),
             "node" => it.is_node(),
             "element" => matches!(it, Item::Node(n) if n.is_element()),
