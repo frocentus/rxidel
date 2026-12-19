@@ -1425,14 +1425,14 @@ impl Runtime {
             NodeCtor::Attribute { name, value } => {
                 let v = self.eval_expr(value, ctx)?;
                 let s = atomize(&v).unwrap_or_default().iter().map(|i| i.string_value()).collect::<Vec<_>>().join(" ");
-                Ok(vec![Item::Node(make_attribute_node(name, &s))])
+                Ok(vec![Item::Node(make_attribute_node(name, &s)?)])
             }
             NodeCtor::ComputedAttribute { name, value } => {
                 let nv = self.eval_expr(name, ctx)?;
                 let n = nv.first().map(|i| i.string_value()).unwrap_or_default();
                 let v = self.eval_expr(value, ctx)?;
                 let s = atomize(&v).unwrap_or_default().iter().map(|i| i.string_value()).collect::<Vec<_>>().join(" ");
-                Ok(vec![Item::Node(make_attribute_node(&n, &s))])
+                Ok(vec![Item::Node(make_attribute_node(&n, &s)?)])
             }
             NodeCtor::Text(body) => {
                 let v = self.eval_expr(body, ctx)?;
@@ -1459,6 +1459,12 @@ impl Runtime {
             NodeCtor::Comment(body) => {
                 let v = self.eval_expr(body, ctx)?;
                 let s = atomize(&v).unwrap_or_default().iter().map(|i| i.string_value()).collect::<Vec<_>>().join(" ");
+                if s.contains("--") || s.ends_with('-') {
+                    return Err(XError::new(
+                        "XQDY0072",
+                        "constructed comment must not contain `--` or end with `-`",
+                    ));
+                }
                 let mut doc = crate::dom::Document::new(crate::dom::InputFormat::Xml, "", None);
                 let holder = doc.push_node(NodeKindTag::Element, "_comment", "");
                 let id = doc.push_node(NodeKindTag::Comment, "#comment", &s);
@@ -1477,8 +1483,22 @@ impl Runtime {
                 } else {
                     String::new()
                 };
+                if !crate::dom::is_valid_xml_name(&title)
+                    || title.eq_ignore_ascii_case("xml")
+                {
+                    return Err(XError::new(
+                        "XQDY0041",
+                        "invalid processing-instruction target",
+                    ));
+                }
                 let v = self.eval_expr(value, ctx)?;
                 let s = atomize(&v).unwrap_or_default().iter().map(|i| i.string_value()).collect::<Vec<_>>().join(" ");
+                if s.contains("?>") {
+                    return Err(XError::new(
+                        "XQDY0026",
+                        "processing-instruction content must not contain `?>`",
+                    ));
+                }
                 let mut doc = crate::dom::Document::new(crate::dom::InputFormat::Xml, "", None);
                 let holder = doc.push_node(NodeKindTag::Element, "_pi", "");
                 let id = doc.push_node(NodeKindTag::ProcessingInstruction, &title, &s);
@@ -1524,6 +1544,9 @@ impl Runtime {
     fn make_element(&mut self, name: &str, attrs: Vec<(String, String)>, items: Vec<Item>) -> XResult<NodeRef> {
         let mut doc = crate::dom::Document::new(crate::dom::InputFormat::Xml, "", None);
         let (qname, namespace_uri) = decode_expanded_name(name);
+        if !crate::dom::is_valid_xml_name(&qname) {
+            return Err(XError::new("XQDY0074", "invalid constructed element name"));
+        }
         let elem = doc.push_node(NodeKindTag::Element, &qname, "");
         let (prefix, _) = crate::dom::split_qname(&qname);
         if let Some(prefix) = prefix {
@@ -1558,6 +1581,9 @@ impl Runtime {
         }
         for (k, v) in attrs {
             let (attr_name, attr_ns) = decode_expanded_name(&k);
+            if !crate::dom::is_valid_xml_name(&attr_name) {
+                return Err(XError::new("XQDY0074", "invalid constructed attribute name"));
+            }
             let idx = doc.add_attribute(elem, &attr_name, &v);
             if let Some(uri) = attr_ns {
                 doc.attrs[idx].namespace = Some(uri);
@@ -2204,10 +2230,13 @@ fn object_get_from_array(members: &[Sequence], key: &str) -> Option<Sequence> {
     None
 }
 
-fn make_attribute_node(name: &str, value: &str) -> NodeRef {
+fn make_attribute_node(name: &str, value: &str) -> XResult<NodeRef> {
     let mut doc = crate::dom::Document::new(crate::dom::InputFormat::Xml, "", None);
     let owner = doc.push_node(NodeKindTag::Element, "_attr", "");
     let (attr_name, namespace_uri) = decode_expanded_name(name);
+    if !crate::dom::is_valid_xml_name(&attr_name) {
+        return Err(XError::new("XQDY0074", "invalid constructed attribute name"));
+    }
     let idx = doc.add_attribute(owner, &attr_name, value);
     if let Some(uri) = namespace_uri {
         doc.attrs[idx].namespace = Some(uri);
@@ -2215,7 +2244,7 @@ fn make_attribute_node(name: &str, value: &str) -> NodeRef {
     doc.append_child(doc.root, owner);
     doc.finalize_order();
     let frozen = doc.freeze();
-    NodeRef::from_attr(frozen, idx)
+    Ok(NodeRef::from_attr(frozen, idx))
 }
 
 fn decode_expanded_name(name: &str) -> (String, Option<String>) {

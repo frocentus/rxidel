@@ -1,6 +1,7 @@
 //! HTTP support built on reqwest's blocking client.
 
 use std::fs;
+use std::io::Read;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -658,10 +659,23 @@ impl HttpClient {
             }
             header_list.push((k.to_string(), vs));
         }
-        let bytes = resp
-            .bytes()
-            .map_err(|e| format!("failed to read response body from {}: {}", url, e))?
-            .to_vec();
+        let limit = crate::dom::MAX_XML_INPUT_BYTES as u64;
+        if resp.content_length().is_some_and(|length| length > limit) {
+            return Err(format!(
+                "resource limit exceeded: response body exceeds {} bytes",
+                crate::dom::MAX_XML_INPUT_BYTES
+            ));
+        }
+        let mut bytes = Vec::new();
+        resp.take(limit + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|e| format!("failed to read response body from {}: {}", url, e))?;
+        if bytes.len() > crate::dom::MAX_XML_INPUT_BYTES {
+            return Err(format!(
+                "resource limit exceeded: response body exceeds {} bytes",
+                crate::dom::MAX_XML_INPUT_BYTES
+            ));
+        }
         let set_cookies = header_list
             .iter()
             .filter(|(k, _)| k.eq_ignore_ascii_case("set-cookie"))

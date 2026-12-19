@@ -609,6 +609,43 @@ pub fn split_qname(name: &str) -> (Option<String>, String) {
     (None, name.to_string())
 }
 
+/// Conservative XML 1.0 Name check used for dynamically constructed element
+/// and attribute names before they reach the serializer.
+pub fn is_valid_xml_name(name: &str) -> bool {
+    let mut parts = name.split(':');
+    let Some(first) = parts.next() else {
+        return false;
+    };
+    if first.is_empty() || parts.clone().count() > 1 {
+        return false;
+    }
+    for part in std::iter::once(first).chain(parts) {
+        let mut chars = part.chars();
+        let Some(first) = chars.next() else {
+            return false;
+        };
+        if !(first == '_' || first.is_alphabetic()) {
+            return false;
+        }
+        if !chars.all(|c| c == '_' || c == '-' || c == '.' || c.is_alphanumeric()) {
+            return false;
+        }
+    }
+    true
+}
+
+fn safe_comment_text(value: &str) -> String {
+    let mut safe = value.replace("--", "- -");
+    if safe.ends_with('-') {
+        safe.push(' ');
+    }
+    safe
+}
+
+fn safe_pi_data(value: &str) -> String {
+    value.replace("?>", "? >")
+}
+
 pub fn escape_text(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for ch in s.chars() {
@@ -706,7 +743,7 @@ fn serialize_node_xml(doc: &Document, id: NodeId, out: &mut String, pretty: bool
         }
         NodeKindTag::Comment => {
             out.push_str("<!--");
-            out.push_str(&node.value);
+            out.push_str(&safe_comment_text(&node.value));
             out.push_str("-->");
         }
         NodeKindTag::ProcessingInstruction => {
@@ -714,7 +751,7 @@ fn serialize_node_xml(doc: &Document, id: NodeId, out: &mut String, pretty: bool
             out.push_str(&node.name);
             if !node.value.is_empty() {
                 out.push(' ');
-                out.push_str(&node.value);
+                out.push_str(&safe_pi_data(&node.value));
             }
             out.push_str("?>");
         }
@@ -797,7 +834,7 @@ fn serialize_node_html(doc: &Document, id: NodeId, out: &mut String, pretty: boo
         }
         NodeKindTag::Comment => {
             out.push_str("<!--");
-            out.push_str(&node.value);
+            out.push_str(&safe_comment_text(&node.value));
             out.push_str("-->");
         }
         NodeKindTag::ProcessingInstruction => {
@@ -805,7 +842,7 @@ fn serialize_node_html(doc: &Document, id: NodeId, out: &mut String, pretty: boo
             out.push_str(&node.name);
             if !node.value.is_empty() {
                 out.push(' ');
-                out.push_str(&node.value);
+                out.push_str(&safe_pi_data(&node.value));
             }
             out.push_str("?>");
         }
@@ -1053,6 +1090,35 @@ fn find_first_element(h: &Handle, local: &str) -> Option<Handle> {
 #[derive(Debug)]
 pub struct XmlParseError(pub String);
 
+/// Hard limits for attacker-controlled XML. They are deliberately generous
+/// for normal documents but prevent unbounded DOM growth, stack exhaustion and
+/// entity-expansion bombs.
+pub const MAX_XML_INPUT_BYTES: usize = 64 * 1024 * 1024;
+pub const MAX_XML_DEPTH: usize = 512;
+pub const MAX_XML_NODES: usize = 1_000_000;
+pub const MAX_XML_ATTRIBUTES: usize = 200_000;
+const MAX_XML_ATTRIBUTES_PER_ELEMENT: usize = 10_000;
+const MAX_DTD_BYTES: usize = 1024 * 1024;
+const MAX_DTD_ENTITIES: usize = 1024;
+const MAX_ENTITY_EXPANSION_DEPTH: usize = 16;
+const MAX_ENTITY_EXPANSION_BYTES: usize = 4 * 1024 * 1024;
+const MAX_ENTITY_EXPANSIONS: usize = 100_000;
+
+impl XmlParseError {
+    fn resource(message: impl Into<String>) -> XmlParseError {
+        XmlParseError(format!("resource limit exceeded: {}", message.into()))
+    }
+
+    fn unsafe_dtd(message: impl Into<String>) -> XmlParseError {
+        XmlParseError(format!("unsafe XML: {}", message.into()))
+    }
+
+    /// Security rejections must not be hidden by the tolerant HTML fallback.
+    pub fn is_security_error(&self) -> bool {
+        self.0.starts_with("unsafe XML:") || self.0.starts_with("resource limit exceeded:")
+    }
+}
+
 impl std::fmt::Display for XmlParseError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "XML parse error: {}", self.0)
@@ -1122,62 +1188,169 @@ pub fn resolve_entity(name: &str) -> Option<char> {
     })
 }
 
-fn extract_dtd_entities(content: &str) -> HashMap<String, String> {
-    let mut entities = HashMap::new();
-    let Some(doctype_pos) = content.find("<!DOCTYPE") else {
-        return entities;
+fn doctype_declaration(content: &str) -> Result<Option<&str>, XmlParseError> {
+    let Some(start) = content.find("<!DOCTYPE") else {
+        return Ok(None);
     };
-    let rest = &content[doctype_pos..];
-    let Some(open_rel) = rest.find('[') else {
-        return entities;
-    };
-    let inner = &rest[open_rel + 1..];
-    let end = inner.find(']').unwrap_or(inner.len());
-    let mut subset = &inner[..end];
-    while let Some(pos) = subset.find("<!ENTITY") {
-        subset = &subset[pos + 8..];
-        subset = subset.trim_start();
-        if subset.starts_with('%') {
-            if let Some(gt) = subset.find('>') {
-                subset = &subset[gt + 1..];
-                continue;
+    let bytes = content.as_bytes();
+    let mut quote = None;
+    let mut bracket_depth = 0usize;
+    for (index, &byte) in bytes.iter().enumerate().skip(start + 9) {
+        if let Some(q) = quote {
+            if byte == q {
+                quote = None;
             }
-            break;
+            continue;
         }
-        let mut name_end = 0usize;
-        for (i, c) in subset.char_indices() {
-            if c.is_whitespace() || c == '>' {
-                name_end = i;
-                break;
-            }
-            name_end = i + c.len_utf8();
+        match byte {
+            b'"' | b'\'' => quote = Some(byte),
+            b'[' => bracket_depth += 1,
+            b']' => bracket_depth = bracket_depth.saturating_sub(1),
+            b'>' if bracket_depth == 0 => return Ok(Some(&content[start..=index])),
+            _ => {}
         }
-        let name = &subset[..name_end];
-        let after = subset[name_end..].trim_start();
-        let mut chars = after.chars();
-        let quote = match chars.next() {
-            Some('"') => '"',
-            Some('\'') => '\'',
-            _ => continue,
-        };
-        let after_quote = &after[1..];
-        let Some(close) = after_quote.find(quote) else {
-            break;
-        };
-        let value = &after_quote[..close];
-        if !name.is_empty() {
-            entities.insert(name.to_string(), value.to_string());
-        }
-        subset = &after_quote[close + 1..];
     }
-    entities
+    Err(XmlParseError("unterminated DOCTYPE declaration".into()))
 }
 
-fn expand_dtd_entity(name: &str, entities: &HashMap<String, String>, depth: usize) -> Option<String> {
-    if depth > 16 {
-        return None;
+fn extract_dtd_entities(content: &str) -> Result<HashMap<String, String>, XmlParseError> {
+    let mut entities = HashMap::new();
+    let Some(doctype) = doctype_declaration(content)? else {
+        return Ok(entities);
+    };
+    if doctype.len() > MAX_DTD_BYTES {
+        return Err(XmlParseError::resource(format!(
+            "DOCTYPE declaration exceeds {} bytes",
+            MAX_DTD_BYTES
+        )));
     }
-    let value = entities.get(name)?;
+    let subset_start = doctype.find('[');
+    let header_end = subset_start.unwrap_or(doctype.len());
+    let header_upper = doctype[..header_end].to_ascii_uppercase();
+    if header_upper.contains(" SYSTEM") || header_upper.contains(" PUBLIC") {
+        return Err(XmlParseError::unsafe_dtd(
+            "external DTD subsets are not allowed",
+        ));
+    }
+    let Some(subset_start) = subset_start else {
+        return Ok(entities);
+    };
+    let close = doctype.rfind(']').ok_or_else(|| {
+        XmlParseError::unsafe_dtd("malformed internal DTD subset")
+    })?;
+    if close < subset_start {
+        return Err(XmlParseError::unsafe_dtd("malformed internal DTD subset"));
+    }
+    let subset = &doctype[subset_start + 1..close];
+    let mut cursor = 0usize;
+    while let Some(relative) = subset[cursor..].find("<!ENTITY") {
+        let declaration_start = cursor + relative;
+        let rest = &subset[declaration_start + 8..];
+        let bytes = rest.as_bytes();
+        let mut quote = None;
+        let mut declaration_end = None;
+        for (index, &byte) in bytes.iter().enumerate() {
+            if let Some(q) = quote {
+                if byte == q {
+                    quote = None;
+                }
+            } else if byte == b'"' || byte == b'\'' {
+                quote = Some(byte);
+            } else if byte == b'>' {
+                declaration_end = Some(index);
+                break;
+            }
+        }
+        let Some(declaration_end) = declaration_end else {
+            return Err(XmlParseError::unsafe_dtd("unterminated ENTITY declaration"));
+        };
+        let body = rest[..declaration_end].trim();
+        if body.starts_with('%') {
+            return Err(XmlParseError::unsafe_dtd(
+                "parameter entities are not allowed",
+            ));
+        }
+        let Some(name_end) = body.find(char::is_whitespace) else {
+            return Err(XmlParseError::unsafe_dtd("malformed ENTITY declaration"));
+        };
+        let name = &body[..name_end];
+        if name.is_empty() {
+            return Err(XmlParseError::unsafe_dtd("ENTITY without a name"));
+        }
+        let after = body[name_end..].trim_start();
+        let quote = match after.as_bytes().first().copied() {
+            Some(b'"') => '"',
+            Some(b'\'') => '\'',
+            Some(_) => {
+                return Err(XmlParseError::unsafe_dtd(format!(
+                    "external entity `{}` is not allowed",
+                    name
+                )))
+            }
+            None => return Err(XmlParseError::unsafe_dtd("malformed ENTITY declaration")),
+        };
+        let Some(value_end) = after[1..].find(quote) else {
+            return Err(XmlParseError::unsafe_dtd("unterminated entity value"));
+        };
+        if entities.len() >= MAX_DTD_ENTITIES {
+            return Err(XmlParseError::resource(format!(
+                "more than {} DTD entities",
+                MAX_DTD_ENTITIES
+            )));
+        }
+        entities.insert(name.to_string(), after[1..1 + value_end].to_string());
+        cursor = declaration_start + 8 + declaration_end + 1;
+    }
+    Ok(entities)
+}
+
+struct EntityBudget {
+    remaining_bytes: usize,
+    remaining_expansions: usize,
+}
+
+impl EntityBudget {
+    fn new() -> EntityBudget {
+        EntityBudget {
+            remaining_bytes: MAX_ENTITY_EXPANSION_BYTES,
+            remaining_expansions: MAX_ENTITY_EXPANSIONS,
+        }
+    }
+
+    fn take_bytes(&mut self, bytes: usize) -> Result<(), XmlParseError> {
+        if bytes > self.remaining_bytes {
+            return Err(XmlParseError::resource(format!(
+                "entity expansion exceeds {} bytes",
+                MAX_ENTITY_EXPANSION_BYTES
+            )));
+        }
+        self.remaining_bytes -= bytes;
+        Ok(())
+    }
+}
+
+fn expand_dtd_entity(
+    name: &str,
+    entities: &HashMap<String, String>,
+    depth: usize,
+    budget: &mut EntityBudget,
+) -> Result<Option<String>, XmlParseError> {
+    if depth > MAX_ENTITY_EXPANSION_DEPTH {
+        return Err(XmlParseError::resource(format!(
+            "entity nesting exceeds {} levels",
+            MAX_ENTITY_EXPANSION_DEPTH
+        )));
+    }
+    let Some(value) = entities.get(name) else {
+        return Ok(None);
+    };
+    if budget.remaining_expansions == 0 {
+        return Err(XmlParseError::resource(format!(
+            "more than {} entity expansions",
+            MAX_ENTITY_EXPANSIONS
+        )));
+    }
+    budget.remaining_expansions -= 1;
     let mut out = String::new();
     let mut i = 0usize;
     while i < value.len() {
@@ -1185,11 +1358,13 @@ fn expand_dtd_entity(name: &str, entities: &HashMap<String, String>, depth: usiz
             if let Some(semi) = value[i..].find(';') {
                 let ent = &value[i + 1..i + semi];
                 if let Some(c) = resolve_entity(ent) {
+                    budget.take_bytes(c.len_utf8())?;
                     out.push(c);
                     i += semi + 1;
                     continue;
                 }
-                if let Some(inner) = expand_dtd_entity(ent, entities, depth + 1) {
+                if let Some(inner) = expand_dtd_entity(ent, entities, depth + 1, budget)? {
+                    budget.take_bytes(inner.len())?;
                     out.push_str(&inner);
                     i += semi + 1;
                     continue;
@@ -1197,10 +1372,11 @@ fn expand_dtd_entity(name: &str, entities: &HashMap<String, String>, depth: usiz
             }
         }
         let ch = value[i..].chars().next().unwrap();
+        budget.take_bytes(ch.len_utf8())?;
         out.push(ch);
         i += ch.len_utf8();
     }
-    Some(out)
+    Ok(Some(out))
 }
 
 /// Options for the XML parser that are controlled by the selected input
@@ -1271,11 +1447,22 @@ pub fn parse_xml_document_with_options(
     format: InputFormat,
     options: XmlParseOptions,
 ) -> Result<Arc<Document>, XmlParseError> {
+    if content.len() > MAX_XML_INPUT_BYTES {
+        return Err(XmlParseError::resource(format!(
+            "XML input exceeds {} bytes",
+            MAX_XML_INPUT_BYTES
+        )));
+    }
+    // Always inspect a present DOCTYPE, even when expansion is disabled, so
+    // external entity/subset declarations are rejected consistently instead
+    // of silently reaching the tolerant parser.
+    let all_dtd_entities = extract_dtd_entities(content)?;
     let dtd_entities = if options.expand_dtd {
-        extract_dtd_entities(content)
+        all_dtd_entities
     } else {
         HashMap::new()
     };
+    let mut entity_budget = EntityBudget::new();
     let mut reader = Reader::from_str(content);
     reader.config_mut().trim_text(false);
     reader.config_mut().expand_empty_elements = false;
@@ -1296,6 +1483,12 @@ pub fn parse_xml_document_with_options(
             .map_err(|e| XmlParseError(e.to_string()))?;
         match ev {
             Event::Start(e) => {
+                if stack.len() > MAX_XML_DEPTH {
+                    return Err(XmlParseError::resource(format!(
+                        "XML nesting exceeds {} elements",
+                        MAX_XML_DEPTH
+                    )));
+                }
                 let name_bytes = e.name();
                 let qname = String::from_utf8_lossy(name_bytes.as_ref()).to_string();
                 let attrs: Vec<(String, String)> = e
@@ -1313,6 +1506,12 @@ pub fn parse_xml_document_with_options(
                         (k, v)
                     })
                     .collect();
+                if attrs.len() > MAX_XML_ATTRIBUTES_PER_ELEMENT {
+                    return Err(XmlParseError::resource(format!(
+                        "element has more than {} attributes",
+                        MAX_XML_ATTRIBUTES_PER_ELEMENT
+                    )));
+                }
                 let scope = xml_namespace_scope(ns_stack.last().unwrap(), &attrs);
                 let (prefix, _local) = split_qname(&qname);
                 let id = doc.push_node(NodeKindTag::Element, &qname, "");
@@ -1352,6 +1551,12 @@ pub fn parse_xml_document_with_options(
                         (k, v)
                     })
                     .collect();
+                if attrs.len() > MAX_XML_ATTRIBUTES_PER_ELEMENT {
+                    return Err(XmlParseError::resource(format!(
+                        "element has more than {} attributes",
+                        MAX_XML_ATTRIBUTES_PER_ELEMENT
+                    )));
+                }
                 let scope = xml_namespace_scope(ns_stack.last().unwrap(), &attrs);
                 let (prefix, _local) = split_qname(&qname);
                 let id = doc.push_node(NodeKindTag::Element, &qname, "");
@@ -1405,7 +1610,9 @@ pub fn parse_xml_document_with_options(
                 let name = e.decode().map_err(|er| XmlParseError(er.to_string()))?;
                 let text = if let Some(c) = resolve_entity(&name) {
                     c.to_string()
-                } else if let Some(expanded) = expand_dtd_entity(&name, &dtd_entities, 0) {
+                } else if let Some(expanded) =
+                    expand_dtd_entity(&name, &dtd_entities, 0, &mut entity_budget)?
+                {
                     expanded
                 } else {
                     format!("&{};", name)
@@ -1440,6 +1647,12 @@ pub fn parse_xml_document_with_options(
             Event::Decl(_) => {}
             Event::DocType(_) => {}
             Event::Eof => break,
+        }
+        if doc.nodes.len() > MAX_XML_NODES || doc.attrs.len() > MAX_XML_ATTRIBUTES {
+            return Err(XmlParseError::resource(format!(
+                "DOM exceeds limits ({} nodes, {} attributes)",
+                MAX_XML_NODES, MAX_XML_ATTRIBUTES
+            )));
         }
     }
     if !saw_root {

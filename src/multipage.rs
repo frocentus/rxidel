@@ -74,22 +74,30 @@ fn bare_ampersand_source(source: &str) -> String {
     out
 }
 
-fn parse_document_lenient(source: &str) -> Arc<crate::dom::Document> {
+fn parse_document_lenient(source: &str) -> Result<Arc<crate::dom::Document>, String> {
     match parse_xml_document(source, None, InputFormat::Xml) {
-        Ok(doc) => doc,
+        Ok(doc) => Ok(doc),
+        Err(error) if error.is_security_error() => Err(error.to_string()),
         Err(_) => match parse_xml_document(
             &bare_ampersand_source(source),
             None,
             InputFormat::Xml,
         ) {
-            Ok(doc) => doc,
-            Err(_) => parse_html_fragment(source, None, InputFormat::Xml),
+            Ok(doc) => Ok(doc),
+            Err(error) if error.is_security_error() => Err(error.to_string()),
+            Err(_) => Ok(parse_html_fragment(source, None, InputFormat::Xml)),
         },
     }
 }
 
 pub fn parse_template(source: &str, base_dir: Option<String>) -> Result<Arc<Template>, String> {
-    let doc = parse_document_lenient(source);
+    if source.len() > crate::dom::MAX_XML_INPUT_BYTES {
+        return Err(format!(
+            "resource limit exceeded: multipage template exceeds {} bytes",
+            crate::dom::MAX_XML_INPUT_BYTES
+        ));
+    }
+    let doc = parse_document_lenient(source)?;
     let doc_node = NodeRef::document(doc);
     let root = doc_node
         .children()
@@ -578,7 +586,7 @@ impl<'a> Runner<'a> {
                 let path = resolve_asset(&href, self.base_dir());
                 let source = std::fs::read_to_string(&path)
                     .map_err(|e| format!("cannot read included template `{}`: {}", path, e))?;
-                let doc = parse_document_lenient(&source);
+                let doc = parse_document_lenient(&source)?;
                 let document = NodeRef::document(doc);
                 if let Some(root) = document.children().into_iter().find(|child| child.is_element()) {
                     self.exec_node(&root, ctx, current)?;

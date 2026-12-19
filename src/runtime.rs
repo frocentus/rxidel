@@ -267,6 +267,16 @@ impl Runtime {
     }
 
     pub fn read_file_source(&mut self, path: &str, format: InputFormat, input_encoding: Option<&str>) -> Result<Page, String> {
+        if fs::metadata(path)
+            .map(|metadata| metadata.len() > crate::dom::MAX_XML_INPUT_BYTES as u64)
+            .unwrap_or(false)
+        {
+            return Err(format!(
+                "resource limit exceeded: `{}` exceeds {} bytes",
+                path,
+                crate::dom::MAX_XML_INPUT_BYTES
+            ));
+        }
         let bytes = fs::read(path).map_err(|e| format!("cannot read `{}`: {}", path, e))?;
         let content = decode_body(&bytes, None, input_encoding);
         let url = fs::canonicalize(path)
@@ -366,6 +376,12 @@ impl Runtime {
         path_hint: Option<&str>,
     ) -> Result<Page, String> {
         let requested_format = format;
+        if content.len() > crate::dom::MAX_XML_INPUT_BYTES {
+            return Err(format!(
+                "resource limit exceeded: input exceeds {} bytes",
+                crate::dom::MAX_XML_INPUT_BYTES
+            ));
+        }
         let mut actual = format;
         if actual == InputFormat::Auto {
             let t = content.trim_start();
@@ -523,7 +539,7 @@ impl Runtime {
                 ) {
                     Ok(d) => d,
                     Err(e) => {
-                        if actual == InputFormat::XmlStrict {
+                        if actual == InputFormat::XmlStrict || e.is_security_error() {
                             return Err(format!("invalid XML input: {}", e));
                         }
                         parse_html_fragment(&content, url.clone(), InputFormat::Xml)

@@ -972,6 +972,15 @@ pub fn call_builtin(runtime: &mut Runtime, name: &str, args: Vec<Sequence>, ctx:
         }
         "parse-html" => {
             let text = s_arg(&args, 0);
+            if text.len() > crate::dom::MAX_XML_INPUT_BYTES {
+                return Err(err(
+                    "FODC0006",
+                    format!(
+                        "input exceeds {} bytes",
+                        crate::dom::MAX_XML_INPUT_BYTES
+                    ),
+                ));
+            }
             let doc = crate::dom::parse_html_document(&text, None, InputFormat::Html);
             Ok(vec![Item::Node(NodeRef::document(doc))])
         }
@@ -3033,12 +3042,21 @@ fn transform_builtin(runtime: &mut Runtime, args: &[Sequence], ctx: &EvalCtx) ->
     let func = args.get(1).cloned().unwrap_or_default();
     let mut out = Vec::new();
     for item in seq {
-        out.extend(transform_item(runtime, &item, &func, ctx)?);
+        out.extend(transform_item(runtime, &item, &func, ctx, 0)?);
     }
     Ok(out)
 }
 
-fn transform_item(runtime: &mut Runtime, item: &Item, func: &Sequence, ctx: &EvalCtx) -> XResult<Sequence> {
+fn transform_item(
+    runtime: &mut Runtime,
+    item: &Item,
+    func: &Sequence,
+    ctx: &EvalCtx,
+    depth: usize,
+) -> XResult<Sequence> {
+    if depth > 256 {
+        return Err(err("XDYN0001", "transform recursion limit exceeded"));
+    }
     match item {
         Item::Node(n) if n.is_element() || n.is_document() => {
             let before = vec![item.clone()];
@@ -3049,7 +3067,13 @@ fn transform_item(runtime: &mut Runtime, item: &Item, func: &Sequence, ctx: &Eva
                     if rn == n && n.is_element() {
                         let mut new_content: Sequence = Vec::new();
                         for child in n.children() {
-                            new_content.extend(transform_item(runtime, &Item::Node(child), func, ctx)?);
+                            new_content.extend(transform_item(
+                                runtime,
+                                &Item::Node(child),
+                                func,
+                                ctx,
+                                depth + 1,
+                            )?);
                         }
                         // Build a replacement element with transformed content.
                         if new_content.len() == n.children().len()
